@@ -30,9 +30,11 @@ WAIT_TIMEOUT   ?= 900
 APPS           := llm-platform storage dns dns-cluster edge argo-rollouts prometheus clickhouse postgres langfuse litellm embeddings grafana keycloak n8n dify
 
 # make tenant NAME=agent NS=agent BUDGET=1 MODELS=deepseek-flash
+# TENANT_MODE=client — внекластерный клиент (Claude Code): только ключ + проект Langfuse.
 NS             ?= $(NAME)
 BUDGET         ?= 1
 MODELS         ?= deepseek-flash
+TENANT_MODE    ?= full
 
 # Контекст kubectl и адреса NodePort-сервисов. В kind NodePort проброшены на localhost
 # (deploy/kind/cluster.yaml), в k3s они открыты на IP хоста напрямую.
@@ -259,8 +261,8 @@ keycloak:
 # Virtual key, проект Langfuse и Secret platform-llm в namespace тенанта. Идемпотентна:
 # повторный запуск не пересоздаёт ключи, только копирует platform-llm.
 tenant:
-	@test -n "$(NAME)" || { echo "укажите NAME=<tenant> [NS=] [BUDGET=] [MODELS=]" >&2; exit 1; }
-	@KUBECTL="$(KUBECTL)" $(SECRETS_BACKUP) LITELLM_URL=$(LITELLM_URL) LANGFUSE_URL=$(LANGFUSE_URL) scripts/tenant.sh '$(NAME)' '$(NS)' '$(BUDGET)' '$(MODELS)'
+	@test -n "$(NAME)" || { echo "укажите NAME=<tenant> [NS=] [BUDGET=] [MODELS=] [TENANT_MODE=full|client]" >&2; exit 1; }
+	@KUBECTL="$(KUBECTL)" $(SECRETS_BACKUP) LITELLM_URL=$(LITELLM_URL) LANGFUSE_URL=$(LANGFUSE_URL) scripts/tenant.sh '$(NAME)' '$(NS)' '$(BUDGET)' '$(MODELS)' '$(TENANT_MODE)'
 
 # Удаляет тенанта: ключ LiteLLM, проект Langfuse, namespace и llm/tenant-<name>. Без
 # CONFIRM=<name> только показывает, что будет удалено: make tenant-delete NAME=agent CONFIRM=agent

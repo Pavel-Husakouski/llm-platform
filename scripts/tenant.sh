@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Подключает тенанта к платформе: tenant.sh <name> <namespace> <budget-usd> <model,...>.
+# Подключает тенанта к платформе: tenant.sh <name> <namespace> <budget-usd> <model,...> [full|client].
+# client — внекластерный клиент (Claude Code): только проект Langfuse и virtual key, без
+# namespace/Postgres/ClickHouse, имя с дефисом допустимо.
 #   1. проект Langfuse <name> и его API-ключи (внутренний tRPC UI, см. SPEC.md);
 #   2. virtual key LiteLLM с alias <name>, бюджетом на 30 дней и metadata.logging: трейсы его
 #      вызовов уходят в проект тенанта;
@@ -16,10 +18,11 @@
 # по TARGET, по умолчанию — адреса kind на localhost.
 set -euo pipefail
 
-name=${1:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...>}
-ns=${2:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...>}
-budget=${3:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...>}
-models=${4:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...>}
+name=${1:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...> [full|client]}
+ns=${2:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...> [full|client]}
+budget=${3:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...> [full|client]}
+models=${4:?usage: tenant.sh <name> <namespace> <budget-usd> <model,...> [full|client]}
+mode=${5:-full}
 
 # Адреса, которые видят поды внутри кластера.
 LLM_BASE_URL=http://litellm.llm:4000
@@ -33,10 +36,17 @@ source "$(dirname "$0")/lib.sh"
 [[ $name =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || die "NAME=$name: нужны a-z, 0-9 и -"
 [[ $ns =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || die "NS=$ns: нужны a-z, 0-9 и -"
 [[ $budget =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "BUDGET=$budget: нужно число в долларах"
+[[ $mode == full || $mode == client ]] || die "mode=$mode: нужно full или client"
+# В client-режиме namespace не создаётся, поэтому в tenant-<name> его не храним (tenant-delete
+# по пустому NAMESPACE пропускает удаление namespace).
+ns_val=$ns
+[ "$mode" = client ] && ns_val=''
 
 # Копия ключей тенанта в его namespace. Адреса берутся из констант выше, а не из
 # tenant-<name>, чтобы их смена доходила до тенантов при следующем make tenant.
 publish() {
+  # client: ничего в кластере не публикуем — ключ и проект Langfuse уже в tenant-<name>.
+  [ "$mode" != client ] || return 0
   namespace "$ns"
   apply "$ns" platform-llm \
     "LLM_BASE_URL=$LLM_BASE_URL" \
@@ -212,7 +222,7 @@ llm_key=$(generate_key "$pk" "$sk") || die "LiteLLM: /key/generate без key"
 echo "ключ LiteLLM $name (бюджет \$$budget на 30 дней, модели $models)"
 
 apply llm "tenant-$name" \
-  "NAMESPACE=$ns" \
+  "NAMESPACE=$ns_val" \
   "LLM_API_KEY=$llm_key" \
   "LANGFUSE_PROJECT_ID=$project_id" \
   "LANGFUSE_PUBLIC_KEY=$pk" \
