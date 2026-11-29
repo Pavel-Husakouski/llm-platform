@@ -85,7 +85,7 @@ endif
 KUBECTL := kubectl --context $(CONTEXT)
 HELM    := helm --kube-context $(CONTEXT)
 
-.PHONY: up down cluster secret edge-tls argocd root wait status stop start tenant tenant-key tenant-delete llm-budget tools keycloak \
+.PHONY: up down cluster secret edge-tls edge-config argocd root wait status stop start tenant tenant-key tenant-delete llm-budget tools keycloak \
   argocd-password langfuse-password litellm-password clickhouse-password postgres-password grafana-password keycloak-password keycloak-admin-password \
   grafana-token k3s-install k3s-storage k3s-uninstall kubeconfig
 
@@ -163,6 +163,11 @@ secret:
 # хосте k3s (SECRETS_DIR), сертификат — в Secret edge/edge-tls (type kubernetes.io/tls).
 edge-tls:
 	@KUBECTL="$(KUBECTL)" $(SECRETS_BACKUP) scripts/edge-tls.sh
+
+# Обновляет checksum/config в deploy/edge/nginx.yaml по содержимому nginx.conf. После правки
+# nginx.conf: make edge-config, затем commit+push — Argo CD перекатит под (см. scripts/edge-config-hash.py).
+edge-config:
+	@python3 scripts/edge-config-hash.py
 
 # Argo CD с OIDC → Keycloak: issuer и url подставляет sed по TARGET, client secret кладёт
 # make keycloak в argocd-secret (после установки).

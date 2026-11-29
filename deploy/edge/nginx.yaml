@@ -292,6 +292,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: edge
+      annotations:
+        # Хэш nginx.conf: пересчитывается make edge-config. Изменение заставляет Argo CD
+        # перекатить под edge (иначе subPath-монтирование конфиг в живой под не подхватит).
+        checksum/config: 036f180b6de0c46ce4aef194cbac201e1e62828984470da911648f48fb5364a6
     spec:
       containers:
         - name: nginx
