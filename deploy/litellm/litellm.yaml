@@ -42,6 +42,28 @@ data:
         model_info:
           input_cost_per_token: 0.00000174
           output_cost_per_token: 0.00000348
+      # Claude Code через edge: отдельные алиасы с префиксом cl-, чтобы не пересекаться с
+      # алиасами тенантов. cl-deepseek-flash — быстрая (thinking off), cl-deepseek-v4-pro —
+      # основная (thinking on, effort high).
+      - model_name: cl-deepseek-flash
+        litellm_params:
+          model: deepseek/deepseek-v4-flash
+          api_key: os.environ/DEEPSEEK_API_KEY
+          thinking:
+            type: disabled
+        model_info:
+          input_cost_per_token: 0.00000014
+          output_cost_per_token: 0.00000028
+      - model_name: cl-deepseek-v4-pro
+        litellm_params:
+          model: deepseek/deepseek-v4-pro
+          api_key: os.environ/DEEPSEEK_API_KEY
+          thinking:
+            type: enabled
+          reasoning_effort: high
+        model_info:
+          input_cost_per_token: 0.00000174
+          output_cost_per_token: 0.00000348
       # Локальные эмбеддинги (TEI, deploy/embeddings) под alias embed: OpenAI-совместимый
       # /v1/embeddings, api_key TEI не проверяет. Цены 0 — эмбеддинги локальные.
       - model_name: embed
@@ -112,7 +134,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "5"
+        config/revision: "6"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:
