@@ -41,7 +41,13 @@ once langfuse langfuse-postgresql-auth \
 once langfuse langfuse-redis-auth "default=$(rand 20)"
 s3=$(rand 20)
 s3_config='{"identities":[{"name":"langfuse","credentials":[{"accessKey":"langfuse","secretKey":"'$s3'"}],"actions":["Admin","Read","Write","List","Tagging"]}]}'
-once langfuse langfuse-s3-auth accessKey=langfuse "secretKey=$s3" "seaweedfs_s3_config=$s3_config"
+# Общий S3 (SeaweedFS) в platform: источник истины platform/s3-auth (IAM-конфиг для пода
+# SeaweedFS + accessKey/secretKey), Langfuse читает зеркало langfuse/langfuse-s3-auth — тот же
+# паттерн, что clickhouse-auth.
+once platform s3-auth accessKey=langfuse "secretKey=$s3" "seaweedfs_s3_config=$s3_config"
+apply langfuse langfuse-s3-auth \
+  "accessKey=$(get platform s3-auth accessKey)" \
+  "secretKey=$(get platform s3-auth secretKey)"
 # Пароль clickhouse общий с чартом Langfuse: чарт читает langfuse/langfuse-clickhouse-auth, под
 # ClickHouse в platform — платформенную копию того же пароля (apply, а не once: копия всегда
 # сверяется с источником).

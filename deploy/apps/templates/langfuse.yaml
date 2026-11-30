@@ -49,6 +49,12 @@ spec:
           additionalEnvFrom:
             - secretRef:
                 name: langfuse-init
+          # Экспорт подписывает presigned-URL внутренним адресом S3 (s3-all-in-one.platform:8333),
+          # который не резолвится из браузера. EXTERNAL_ENDPOINT меняет только host в подписи —
+          # загрузка по-прежнему идёт во внутренний endpoint (внешний адрес — edge s3.llm.internal).
+          additionalEnv:
+            - name: LANGFUSE_S3_BATCH_EXPORT_EXTERNAL_ENDPOINT
+              value: {{ .Values.s3ExternalUrl }}
           web:
             service:
               type: ClusterIP
@@ -101,18 +107,17 @@ spec:
             existingSecretKey: password
           cluster:
             enabled: false
+        # Общий S3 платформы (SeaweedFS, namespace platform) — как ClickHouse: Langfuse внешний
+        # клиент (deploy=false), ключи из зеркала langfuse/langfuse-s3-auth (источник истины —
+        # platform/s3-auth, создаёт make secret). Внешний presigned-адрес — s3ExternalUrl (edge).
         s3:
-          auth:
-            existingSecret: langfuse-s3-auth
-            rootUserSecretKey: accessKey
-            rootPasswordSecretKey: secretKey
-          allInOne:
-            data:
-              size: 2Gi
-              storageClass: platform
-            resources:
-              requests: { cpu: 100m, memory: 256Mi }
-              limits: { memory: 1Gi }
+          deploy: false
+          bucket: langfuse
+          endpoint: http://s3-all-in-one.platform:8333
+          accessKeyId:
+            secretKeyRef: { name: langfuse-s3-auth, key: accessKey }
+          secretAccessKey:
+            secretKeyRef: { name: langfuse-s3-auth, key: secretKey }
   destination:
     server: https://kubernetes.default.svc
     namespace: langfuse

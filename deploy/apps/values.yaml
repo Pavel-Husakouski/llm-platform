@@ -6,6 +6,12 @@ targetRevision: main
 # подставляет адрес для TARGET: http://<HOST>:30300 в k3s, http://localhost:13300 в kind.
 langfuseURL: http://localhost:13300
 
+# Внешний адрес S3 (SeaweedFS) для presigned-URL экспорта Langfuse. Внутренний endpoint
+# langfuse-s3-all-in-one:8333 не резолвится из браузера; LANGFUSE_S3_BATCH_EXPORT_EXTERNAL_ENDPOINT
+# подписывает ссылку этим адресом (edge s3.llm.internal). В kind edge на localhost не проброшен —
+# ссылки экспорта там остаются нерабочими (make root подставляет S3_URL по TARGET).
+s3ExternalUrl: https://s3.llm.internal
+
 # Адреса SSO снаружи: issuer Keycloak (OIDC) и root_url Grafana. В kind — localhost, в k3s их
 # подставляет make root по TARGET (как langfuseURL).
 keycloakUrl: http://localhost:14040
@@ -36,6 +42,8 @@ charts:
   argoRollouts: 2.43.8
   prometheus: 29.40.0
   langfuse: 2.2.4
+  # SeaweedFS для общего S3 платформы; версия привязана к bundled-версии chart Langfuse.
+  seaweedfs: 4.23.0
   # grafana-community/helm-charts: grafana/helm-charts больше не обновляется.
   grafana: 14.4.0
   # Плагин источника данных ClickHouse в Grafana.

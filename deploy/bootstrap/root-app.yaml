@@ -18,6 +18,7 @@ spec:
       valuesObject:
         targetRevision: main
         langfuseURL: http://localhost:13300
+        s3ExternalUrl: https://s3.llm.internal
         keycloakUrl: http://localhost:14040
         grafanaUrl: http://localhost:13030
         difyHost: localhost

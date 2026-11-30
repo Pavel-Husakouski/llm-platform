@@ -1,0 +1,54 @@
+# Общий S3 платформы (SeaweedFS all-in-one) в namespace platform — общий data plane, рядом
+# ClickHouse и общий Postgres тенантов. Langfuse — внешний клиент (s3.deploy=false), как с
+# ClickHouse. Один под: master+volume+filer+s3 в одном процессе, без operator/cert-manager.
+# IAM-конфиг — в Secret platform/s3-auth (создаёт make secret), bucket langfuse — PostSync-hook.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: s3
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://seaweedfs.github.io/seaweedfs/helm
+    chart: seaweedfs
+    targetRevision: {{ .Values.charts.seaweedfs }}
+    helm:
+      valuesObject:
+        # fullname s3 -> Service s3-all-in-one: на него указывают Langfuse и edge.
+        nameOverride: s3
+        master: { enabled: false }
+        volume: { enabled: false }
+        filer: { enabled: false }
+        s3: { enabled: false }
+        allInOne:
+          enabled: true
+          s3:
+            enabled: true
+            port: 8333
+            enableAuth: true
+            existingConfigSecret: s3-auth
+            createBuckets:
+              - name: langfuse
+          data:
+            type: persistentVolumeClaim
+            size: 2Gi
+            storageClass: platform
+          service:
+            type: ClusterIP
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: platform
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

@@ -27,7 +27,7 @@ TOOLS_DIR      ?= $(HOME)/.local/bin
 REVISION       ?= main
 WAIT_TIMEOUT   ?= 900
 # Application платформы: make wait не ждёт Application тенантов.
-APPS           := llm-platform storage dns dns-cluster edge argo-rollouts prometheus clickhouse postgres langfuse litellm embeddings grafana keycloak n8n dify
+APPS           := llm-platform storage dns dns-cluster edge argo-rollouts prometheus clickhouse s3 postgres langfuse litellm embeddings grafana keycloak n8n dify
 
 # make tenant NAME=agent NS=agent BUDGET=1 MODELS=deepseek-flash
 # TENANT_MODE=client — внекластерный клиент (Claude Code): только ключ + проект Langfuse.
@@ -46,6 +46,7 @@ PROMETHEUS_URL := https://prometheus.llm.internal
 GRAFANA_URL    := https://grafana.llm.internal
 KEYCLOAK_URL   := http://keycloak.llm.internal
 LANGFUSE_URL   := https://langfuse.llm.internal
+S3_URL         := https://s3.llm.internal
 LITELLM_URL    := https://litellm.llm.internal
 N8N_URL        := https://n8n.llm.internal
 DIFY_URL       := https://console.dify.llm.internal
@@ -67,6 +68,8 @@ PROMETHEUS_URL := $(URL):19090
 GRAFANA_URL    := $(URL):13030
 KEYCLOAK_URL   := $(URL):14040
 LANGFUSE_URL   := $(URL):13300
+# kind: edge (80/443) на localhost не проброшен, внешнего S3 нет — ссылки экспорта нерабочие.
+S3_URL         := https://s3.llm.internal
 LITELLM_URL    := $(URL):14000
 N8N_URL        := $(URL):14500
 DIFY_URL       := http://console.localhost:14600
@@ -191,6 +194,7 @@ root:
 	fi; \
 	sed -e 's#targetRevision: main#targetRevision: $(REVISION)#' \
 	  -e 's#langfuseURL: .*#langfuseURL: $(LANGFUSE_URL)#' \
+	  -e 's#s3ExternalUrl: .*#s3ExternalUrl: $(S3_URL)#' \
 	  -e 's#keycloakUrl: .*#keycloakUrl: $(KEYCLOAK_URL)#' \
 	  -e 's#grafanaUrl: .*#grafanaUrl: $(GRAFANA_URL)#' \
 	  -e 's#difyHost: .*#difyHost: $(DIFY_HOST)#' \
