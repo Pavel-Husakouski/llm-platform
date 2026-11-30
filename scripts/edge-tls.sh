@@ -18,8 +18,11 @@ remote_ca="${SECRETS_DIR:-}/edge-tls"
 mkdir -p "$local_ca"
 
 # CA: сначала с хоста (k3s), затем локальный, иначе генерируем новый и кладём на хост.
+# shellcheck disable=SC2029 # $remote_ca подставляется на клиенте намеренно (как в lib.sh)
 if [ -n "${SECRETS_SSH:-}" ] && ssh "$SECRETS_SSH" "test -f '$remote_ca/ca.key' -a -f '$remote_ca/ca.crt'"; then
+  # shellcheck disable=SC2029
   ssh "$SECRETS_SSH" "cat '$remote_ca/ca.key'" > "$local_ca/ca.key"
+  # shellcheck disable=SC2029
   ssh "$SECRETS_SSH" "cat '$remote_ca/ca.crt'" > "$local_ca/ca.crt"
 fi
 
@@ -31,9 +34,12 @@ if [ ! -s "$local_ca/ca.key" ] || [ ! -s "$local_ca/ca.crt" ]; then
     -addext "basicConstraints=critical,CA:TRUE" \
     -addext "keyUsage=critical,keyCertSign,cRLSign"
   if [ -n "${SECRETS_SSH:-}" ]; then
+    # shellcheck disable=SC2029
     ssh "$SECRETS_SSH" "mkdir -p '$remote_ca'"
-    cat "$local_ca/ca.key" | ssh "$SECRETS_SSH" "umask 077 && cat > '$remote_ca/ca.key'"
-    cat "$local_ca/ca.crt" | ssh "$SECRETS_SSH" "umask 077 && cat > '$remote_ca/ca.crt'"
+    # shellcheck disable=SC2029
+    ssh "$SECRETS_SSH" "umask 077 && cat > '$remote_ca/ca.key'" < "$local_ca/ca.key"
+    # shellcheck disable=SC2029
+    ssh "$SECRETS_SSH" "umask 077 && cat > '$remote_ca/ca.crt'" < "$local_ca/ca.crt"
   fi
 fi
 
