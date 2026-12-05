@@ -57,7 +57,9 @@ TARGET=kind` удаляет kind-кластер).
 | LiteLLM    | https://litellm.llm.internal     | — (port-forward)                   | admin, `make litellm-password` (master key)   |
 | n8n        | https://n8n.llm.internal         | — (port-forward)                   | owner-аккаунт при первом входе                |
 | Dify       | https://console.dify.llm.internal | — (port-forward)                  | admin при первом входе (см. примечание ниже)  |
-| Embeddings | https://embeddings.llm.internal/health | — (port-forward)              | TEI `intfloat/multilingual-e5-base`, в LiteLLM alias `embed` |
+| Embeddings (TEI) | https://embeddings.llm.internal/health | — (port-forward)              | TEI `intfloat/multilingual-e5-base`, в LiteLLM alias `embed` |
+| Embeddings (NPU) | https://embeddings-npu.llm.internal/health | — | e5-base на NPU (`deploy/inference`), второй сервис |
+| Transcription | https://transcription.llm.internal/health | — | whisper-small int8 на iGPU (`deploy/inference`), в LiteLLM alias `transcribe` |
 | ClickHouse | https://clickhouse.llm.internal/play, native clickhouse.llm.internal:9000 | — (port-forward) | clickhouse, `make clickhouse-password` |
 | Postgres   | postgres.llm.internal:5432 (LAN), postgres.platform:5432 (в кластере) | — (port-forward) | роль `<name>`, пароль в `platform-postgres`   |
 
@@ -173,10 +175,12 @@ pgvector есть в каждой базе без `CREATE EXTENSION` (PostSync J
 Список моделей и цены — в `deploy/litellm/litellm.yaml` (`model_list`), ключ провайдера есть
 только у LiteLLM. Тенант обращается к модели по alias: `deepseek-flash` и `fast` — одна модель
 (deepseek-v4-flash, thinking выключен), `smart` — deepseek-v4-pro с thinking и fallback на
-`fast`, `embed` — локальные эмбеддинги (TEI `intfloat/multilingual-e5-base`,
-`deploy/embeddings`). Ответы кэшируются в Redis (TTL 1 ч, на запрос кэш отключается флагом
+`fast`, `embed` — локальные эмбеддинги (TEI `intfloat/multilingual-e5-base` на CPU,
+`deploy/embeddings`), `transcribe` — локальная транскрибация (whisper-small int8 на iGPU,
+`deploy/inference`). Эмбеддинги есть и на NPU (`deploy/inference`, второй сервис, в LiteLLM не
+подключён). Ответы кэшируются в Redis (TTL 1 ч, на запрос кэш отключается флагом
 `cache_exact_enabled`). Тенанту: `make tenant ... MODELS=deepseek-flash,embed` (или
-`smart,fast,embed`); virtual key для приложений вне кластера — `make tenant-key NAME=<name>`.
+`smart,fast,embed,transcribe`); virtual key для приложений вне кластера — `make tenant-key NAME=<name>`.
 
 ## Проверки
 

@@ -16,7 +16,9 @@
 | `litellm`       | `llm`           | `deploy/litellm`, свой Postgres            |
 | `n8n`           | `n8n`           | `deploy/n8n`, queue mode, свои Postgres и Redis |
 | `dify`          | `dify`          | chart dify + `deploy/dify`, свои Postgres/Redis/Weaviate |
-| `embeddings`    | `tei`           | `deploy/embeddings`, TEI, alias `embed`    |
+| `embeddings`    | `tei`           | `deploy/embeddings`, TEI на CPU, alias `embed` |
+| `device-plugins` | `inteldeviceplugins-system` | `deploy/device-plugins`, Intel GPU/NPU plugin'ы (`gpu.intel.com/i915`, `npu.intel.com/accel`) |
+| `inference`     | `inference`     | `deploy/inference`, эмбеддинги e5-base (NPU) + транскрибация whisper-small (iGPU), alias `transcribe` |
 | `grafana`       | `monitoring`    | chart grafana (grafana-community)          |
 | `keycloak`      | `keycloak`      | `deploy/keycloak`, свой Postgres           |
 
