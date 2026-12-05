@@ -64,12 +64,13 @@ data:
         model_info:
           input_cost_per_token: 0.00000174
           output_cost_per_token: 0.00000348
-      # Локальные эмбеддинги (e5-base на NPU, deploy/inference) под alias embed:
+      # Локальные эмбеддинги (e5-base, TEI на CPU, deploy/embeddings) под alias embed:
       # OpenAI-совместимый /v1/embeddings, api_key не проверяет. Цены 0 — эмбеддинги локальные.
+      # NPU-версия (deploy/inference) остаётся вторым сервисом, не основным.
       - model_name: embed
         litellm_params:
           model: openai/intfloat/multilingual-e5-base
-          api_base: http://embeddings.inference:80/v1
+          api_base: http://embeddings.tei:80/v1
           api_key: sk-dummy
         model_info:
           mode: embedding
@@ -145,7 +146,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "7"
+        config/revision: "8"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:
