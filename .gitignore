@@ -3,3 +3,6 @@
 *.env
 .idea/
 .edge-tls/
+.temp/
+__pycache__/
+*.pyc

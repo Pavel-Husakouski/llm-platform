@@ -27,7 +27,7 @@ TOOLS_DIR      ?= $(HOME)/.local/bin
 REVISION       ?= main
 WAIT_TIMEOUT   ?= 900
 # Application платформы: make wait не ждёт Application тенантов.
-APPS           := llm-platform storage dns dns-cluster edge argo-rollouts prometheus clickhouse s3 postgres langfuse litellm embeddings grafana keycloak n8n dify
+APPS           := llm-platform storage dns dns-cluster edge argo-rollouts prometheus clickhouse s3 postgres langfuse litellm embeddings grafana keycloak n8n dify device-plugins inference
 
 # make tenant NAME=agent NS=agent BUDGET=1 MODELS=deepseek-flash
 # TENANT_MODE=client — внекластерный клиент (Claude Code): только ключ + проект Langfuse.
@@ -232,6 +232,9 @@ status:
 	@$(KUBECTL) get pods -n n8n
 	@$(KUBECTL) get pods -n dify
 	@$(KUBECTL) get pods -n dns
+	@$(KUBECTL) get pods -n tei
+	@$(KUBECTL) get pods -n inference
+	@$(KUBECTL) get pods -n inteldeviceplugins-system
 	@echo "Keycloak:   $(KEYCLOAK_URL) (SSO: pauel, make keycloak-password)"
 	@echo "Argo CD UI: $(ARGOCD_URL) (SSO Keycloak, fallback admin: make argocd-password)"
 	@echo "Prometheus: $(PROMETHEUS_URL)"
@@ -289,6 +292,16 @@ llm-budget:
 # kubectl-плагин Argo Rollouts версии контроллера: get, promote, abort, retry выкатки тенанта.
 tools:
 	@KUBECTL="$(KUBECTL)" scripts/rollouts-plugin.sh '$(ROLLOUTS_PLUGIN)' '$(TOOLS_DIR)'
+
+# Собрать serving-образ инференса (транскрибация iGPU + эмбеддинги NPU) на хосте k3s и
+# импортировать в containerd: k3s без registry, поэтому docker save | k3s ctr images import.
+# sudo нужен для containerd-сокета — запускать самому, не из агента (как make k3s-install).
+inference-image:
+	@tar -C deploy/inference/server -czf - . | ssh $(SSH) 'set -e; \
+	  d=$$(mktemp -d); trap "rm -rf $$d" EXIT; \
+	  tar -C $$d -xzf -; \
+	  docker build -t llm-inference:latest $$d'
+	@ssh -t $(SSH) 'docker save llm-inference:latest | sudo k3s ctr images import -'
 
 # Пароль SSO-пользователя pauel (вход в Keycloak) и bootstrap admin master-realm.
 keycloak-password:

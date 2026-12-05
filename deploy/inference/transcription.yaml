@@ -1,0 +1,85 @@
+# Транскрибация Whisper-small (int8) на Intel iGPU. OpenAI-совместимый
+# /v1/audio/transcriptions; LiteLLM проксирует его под alias transcribe.
+apiVersion: v1
+kind: Service
+metadata:
+  name: transcription
+  labels:
+    app.kubernetes.io/name: transcription
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: transcription
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transcription
+  labels:
+    app.kubernetes.io/name: transcription
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: transcription
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: transcription
+    spec:
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      initContainers:
+        - name: wait-models
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-c", "until [ -f /models/.ready ]; do echo 'waiting for models'; sleep 5; done"]
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      containers:
+        - name: transcription
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: INFERENCE_ROLE
+              value: transcription
+            - name: TRANSCRIPTION_MODEL_PATH
+              value: /models/whisper-small-int8
+            - name: TRANSCRIPTION_DEVICE
+              value: GPU
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: 250m
+              memory: 2Gi
+            limits:
+              gpu.intel.com/i915: "1"
+              memory: 8Gi
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 40
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: inference-models

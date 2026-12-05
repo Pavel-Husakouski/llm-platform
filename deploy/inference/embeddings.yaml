@@ -1,0 +1,96 @@
+# Эмбеддинги intfloat/multilingual-e5-base на Intel NPU. OpenAI-совместимый
+# /v1/embeddings; после катовера LiteLLM шлёт сюда alias embed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: embeddings
+  labels:
+    app.kubernetes.io/name: embeddings
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: embeddings
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: embeddings
+  labels:
+    app.kubernetes.io/name: embeddings
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: embeddings
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: embeddings
+    spec:
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      initContainers:
+        - name: wait-models
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-c", "until [ -f /models/.ready ]; do echo 'waiting for models'; sleep 5; done"]
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      containers:
+        - name: embeddings
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: INFERENCE_ROLE
+              value: embeddings
+            - name: EMBEDDING_MODEL_PATH
+              value: /models/multilingual-e5-base
+            - name: EMBEDDING_DEVICE
+              value: NPU
+            - name: EMBEDDING_SEQ_LEN
+              value: "512"
+            - name: HF_HOME
+              value: /cache/hf
+            - name: CACHE_DIR
+              value: /cache/ov
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: 250m
+              memory: 2Gi
+            limits:
+              npu.intel.com/accel: "1"
+              memory: 8Gi
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 40
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          volumeMounts:
+            - name: models
+              mountPath: /models
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: inference-models
+        - name: cache
+          persistentVolumeClaim:
+            claimName: inference-cache

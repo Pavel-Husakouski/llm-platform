@@ -1,0 +1,68 @@
+"""Транскрибация Whisper (openvino-genai ASRPipeline) на Intel iGPU.
+
+Endpoint — OpenAI-совместимый /v1/audio/transcriptions (multipart form-data:
+file, model, language). Аудио декодируется в 16 kHz mono через ffmpeg.
+"""
+import os
+import time
+from contextlib import asynccontextmanager
+
+import openvino_genai
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+
+from audio import decode_audio
+
+MODEL_PATH = os.environ.get("TRANSCRIPTION_MODEL_PATH", "/models/whisper-small-int8")
+DEVICE = os.environ.get("TRANSCRIPTION_DEVICE", "GPU")
+
+_pipe = None
+
+
+def load():
+    global _pipe
+    t0 = time.time()
+    try:
+        _pipe = openvino_genai.ASRPipeline(MODEL_PATH, DEVICE)
+    except AttributeError:  # старые версии openvino-genai
+        _pipe = openvino_genai.WhisperPipeline(MODEL_PATH, DEVICE)
+    print(f"[transcription] {MODEL_PATH} on {DEVICE} ready in {time.time() - t0:.1f}s", flush=True)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    load()
+    yield
+
+
+app = FastAPI(title="transcription", lifespan=lifespan)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/v1/audio/transcriptions")
+async def transcribe(
+    file: UploadFile = File(...),
+    model: str = Form("whisper-small"),
+    language: str | None = Form(None),
+):
+    data = await file.read()
+    try:
+        audio = decode_audio(data)
+    except Exception as exc:  # ffmpeg упал — нечитаемое/битое аудио
+        raise HTTPException(status_code=400, detail=f"audio decode failed: {exc}") from exc
+    if audio.size == 0:
+        raise HTTPException(status_code=400, detail="empty audio")
+
+    kwargs = {"task": "transcribe"}
+    if language:
+        kwargs["language"] = language
+
+    t0 = time.time()
+    result = _pipe.generate(audio, **kwargs)
+    text = getattr(result, "text", str(result))
+    dur = audio.size / 16000.0
+    print(f"[transcription] {dur:.1f}s audio -> {time.time() - t0:.1f}s", flush=True)
+    return {"text": text}

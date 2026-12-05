@@ -1,0 +1,7 @@
+openvino-genai
+optimum-intel
+transformers
+fastapi
+uvicorn[standard]
+python-multipart
+numpy

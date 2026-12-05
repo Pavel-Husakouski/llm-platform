@@ -1,0 +1,60 @@
+# Одноразовая подготовка моделей: экспорт e5-base (эмбеддинги) и whisper-small int8
+# (транскрибация) в OpenVINO IR на PVC inference-models. Идемпотентно: маркер /models/.ready.
+# Deployment'ы ждут этот маркер initContainer'ом, поэтому поднимаются только после готовности.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: inference-model-prep
+  labels:
+    app.kubernetes.io/name: inference
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: export
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HF_HOME
+              value: /cache/hf
+          resources:
+            requests:
+              cpu: 1
+              memory: 2Gi
+            limits:
+              memory: 8Gi
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              if [ -f /models/.ready ]; then
+                echo "models already prepared"; exit 0
+              fi
+              echo "exporting intfloat/multilingual-e5-base -> /models/multilingual-e5-base"
+              optimum-cli export openvino \
+                --model intfloat/multilingual-e5-base --task feature-extraction \
+                /models/multilingual-e5-base
+              echo "exporting openai/whisper-small (int8) -> /models/whisper-small-int8"
+              optimum-cli export openvino \
+                --model openai/whisper-small --weight-format int8 \
+                /models/whisper-small-int8
+              touch /models/.ready
+              echo "model-prep done"
+          volumeMounts:
+            - name: models
+              mountPath: /models
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: inference-models
+        - name: cache
+          persistentVolumeClaim:
+            claimName: inference-cache
