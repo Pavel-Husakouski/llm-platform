@@ -1,0 +1,13 @@
+# NPU embeddings — OpenVINO e5-base seq=512 batch=1 (deploy/inference, ns inference)
+# 2026-12-05T19:19:04Z
+# bombardier -c 10 -d 20s -m POST -H 'Content-Type: application/json' -b '{"input":["hello world, this is a benchmark embedding test"],"model":"multilingual-e5-base"}' http://localhost:18081/v1/embeddings
+
+Bombarding http://localhost:18081/v1/embeddings for 20s using 10 connection(s)
+Done!
+Statistics        Avg      Stdev        Max
+  Reqs/sec        19.32      35.09     211.28
+  Latency      511.16ms    48.82ms   705.82ms
+  HTTP codes:
+    1xx - 0, 2xx - 397, 3xx - 0, 4xx - 0, 5xx - 0
+    others - 0
+  Throughput:   315.66KB/s

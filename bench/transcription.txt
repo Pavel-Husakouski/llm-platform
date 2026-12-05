@@ -1,0 +1,18 @@
+# Transcription test — whisper-small int8 на iGPU (deploy/inference, ns inference)
+# 2026-12-05T19:20:38Z
+# Сэмплы: handy-computer/transcribe.cpp (google/fleurs ru_ru, CC-BY-4.0), 16kHz mono 16-bit
+# https://github.com/handy-computer/transcribe.cpp/tree/main/samples
+
+## ru-short.wav (10.98s)
+$ curl -X POST .../v1/audio/transcriptions -F model=whisper-small -F language=ru -F file=@ru-short.wav
+{"text":" Он добавил, что их, однако, не следует просить брать на себя обязательства, которые выходят за рамки их стадии разработки. Отвесности и возможностей."}
+[curl time_total: 1.714346s]
+
+## fleurs-ru.wav (7.9s)
+$ curl -X POST .../v1/audio/transcriptions -F model=whisper-small -F language=ru -F file=@fleurs-ru.wav
+{"text":" В различных местах Рима были установлены большие телевизионные экраны, с помощью которых люди могли наблюдать за церемонией."}
+[curl time_total: 1.630706s]
+
+## fleurs-ru.wav — автоопределение языка (без language)
+{"text":" В различных местах Рима были установлены большие телевизионные экраны, с помощью которых люди могли наблюдать за церемонией."}
+[curl time_total: 1.119229s]

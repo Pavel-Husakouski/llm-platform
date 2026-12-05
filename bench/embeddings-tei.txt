@@ -1,0 +1,13 @@
+# TEI embeddings — CPU, intfloat/multilingual-e5-base (deploy/embeddings, ns tei)
+# 2026-12-05T19:18:44Z
+# bombardier -c 10 -d 20s -m POST -H 'Content-Type: application/json' -b '{"input":["hello world, this is a benchmark embedding test"],"model":"multilingual-e5-base"}' http://localhost:18080/v1/embeddings
+
+Bombarding http://localhost:18080/v1/embeddings for 20s using 10 connection(s)
+Done!
+Statistics        Avg      Stdev        Max
+  Reqs/sec        94.33     142.16     522.69
+  Latency      106.13ms    48.81ms   309.06ms
+  HTTP codes:
+    1xx - 0, 2xx - 1898, 3xx - 0, 4xx - 0, 5xx - 0
+    others - 0
+  Throughput:     0.92MB/s

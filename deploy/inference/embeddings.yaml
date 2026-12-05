@@ -23,6 +23,10 @@ metadata:
     app.kubernetes.io/name: embeddings
 spec:
   replicas: 1
+  # Single-replica + extended resource (NPU): RollingUpdate дедлочит — новый под Pending,
+  # пока старый не отдаст устройство. Recreate гасит старый под первым.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: embeddings

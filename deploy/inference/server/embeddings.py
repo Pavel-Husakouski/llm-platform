@@ -5,6 +5,7 @@ NPU требует статические входные shape, поэтому b
 как в каноническом использовании e5. Endpoint — OpenAI-совместимый /v1/embeddings.
 """
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -20,6 +21,9 @@ DEVICE = os.environ.get("EMBEDDING_DEVICE", "NPU").lower()
 
 _tokenizer: AutoTokenizer | None = None
 _model: OVModelForFeatureExtraction | None = None
+# Токенизатор (padding/truncation мутируют его состояние) и OpenVINO InferRequest не
+# потокобезопасны — сериализуем весь шаг инференса одним локом (NPU batch=1, по одному).
+_lock = threading.Lock()
 
 
 def load():
@@ -86,10 +90,10 @@ def embeddings(req: EmbeddingsRequest):
     vectors = []
     prompt_tokens = 0
     for text in texts:
-        # Число реальных (не padding) токенов для usage: attention_mask не нужен —
-        # считаем по длине без truncation здесь, в forward всё равно max_length.
-        prompt_tokens += len(_tokenizer.encode(text, add_special_tokens=True))
-        vectors.append(embed_one(text))
+        # Весь шаг (токенизатор + NPU forward) под одним локом — оба не потокобезопасны.
+        with _lock:
+            prompt_tokens += len(_tokenizer.encode(text, add_special_tokens=True))
+            vectors.append(embed_one(text))
 
     return {
         "object": "list",

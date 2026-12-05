@@ -4,6 +4,7 @@ Endpoint — OpenAI-совместимый /v1/audio/transcriptions (multipart f
 file, model, language). Аудио декодируется в 16 kHz mono через ffmpeg.
 """
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -16,6 +17,9 @@ MODEL_PATH = os.environ.get("TRANSCRIPTION_MODEL_PATH", "/models/whisper-small-i
 DEVICE = os.environ.get("TRANSCRIPTION_DEVICE", "GPU")
 
 _pipe = None
+# ASRPipeline не потокобезопасен, generate блокирующий: sync-endpoint (threadpool) + lock,
+# чтобы не блокировать event loop и не гонять GPU-инференс параллельно.
+_lock = threading.Lock()
 
 
 def load():
@@ -43,12 +47,12 @@ def health():
 
 
 @app.post("/v1/audio/transcriptions")
-async def transcribe(
+def transcribe(
     file: UploadFile = File(...),
     model: str = Form("whisper-small"),
     language: str | None = Form(None),
 ):
-    data = await file.read()
+    data = file.file.read()
     try:
         audio = decode_audio(data)
     except Exception as exc:  # ffmpeg упал — нечитаемое/битое аудио
@@ -61,7 +65,8 @@ async def transcribe(
         kwargs["language"] = language
 
     t0 = time.time()
-    result = _pipe.generate(audio, **kwargs)
+    with _lock:
+        result = _pipe.generate(audio, **kwargs)
     text = getattr(result, "text", str(result))
     dur = audio.size / 16000.0
     print(f"[transcription] {dur:.1f}s audio -> {time.time() - t0:.1f}s", flush=True)
