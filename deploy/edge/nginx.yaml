@@ -236,28 +236,10 @@ data:
         }
       }
 
-      # --- Embeddings (TEI) ---
+      # --- Embeddings (e5-base на NPU, deploy/inference) ---
       server {
         listen 443 ssl;
         server_name embeddings.llm.internal;
-        ssl_certificate     /etc/nginx/tls/tls.crt;
-        ssl_certificate_key /etc/nginx/tls/tls.key;
-        ssl_protocols       TLSv1.2 TLSv1.3;
-        location / {
-          proxy_pass http://embeddings.tei.svc.cluster.local.:80;
-          proxy_http_version 1.1;
-          proxy_set_header Host              $host;
-          proxy_set_header X-Real-IP         $remote_addr;
-          proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-          proxy_set_header X-Forwarded-Proto $scheme;
-          proxy_read_timeout 300s;
-        }
-      }
-
-      # --- Embeddings на NPU (deploy/inference, e5-base) ---
-      server {
-        listen 443 ssl;
-        server_name embeddings-npu.llm.internal;
         ssl_certificate     /etc/nginx/tls/tls.crt;
         ssl_certificate_key /etc/nginx/tls/tls.key;
         ssl_protocols       TLSv1.2 TLSv1.3;
@@ -355,7 +337,7 @@ spec:
       annotations:
         # Хэш nginx.conf: пересчитывается make edge-config. Изменение заставляет Argo CD
         # перекатить под edge (иначе subPath-монтирование конфиг в живой под не подхватит).
-        checksum/config: e20c70334548a6068d9389b4b77501553cbdf669bf940f0a054184eaeca46513
+        checksum/config: 1a15acc12679a8d1a7378094477af3276c47cfa3c77011d33bc5ea8197d1a46d
     spec:
       containers:
         - name: nginx

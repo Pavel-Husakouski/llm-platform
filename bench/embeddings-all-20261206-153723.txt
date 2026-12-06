@@ -1,0 +1,29 @@
+============================================================================================
+embed-bench: sequential latency + single-stream throughput (req/s = 1/avg)
+============================================================================================
+
+### e5-base (TEI CPU)  (intfloat/multilingual-e5-base, max 512)
+  [  203 tok / dim 768] n=12 avg    199.2ms  p50    203.7ms  p95    261.5ms  max    323.2ms  ~  5.0 req/s
+  [  512 tok / dim 768] n=8 avg    330.0ms  p50    306.3ms  p95    410.3ms  max    411.8ms  ~  3.0 req/s
+
+### e5-base (NPU)  (multilingual-e5-base, max 512)
+  [  203 tok / dim 768] n=12 avg    196.1ms  p50    204.3ms  p95    211.9ms  max    214.6ms  ~  5.1 req/s
+  [  810 tok / dim 768] n=8 avg    194.3ms  p50    204.3ms  p95    206.2ms  max    206.9ms  ~  5.1 req/s
+
+### bge-m3 (TEI CPU)  (BAAI/bge-m3, max 8192)
+  [  203 tok / dim 1024] n=12 avg    348.2ms  p50    311.9ms  p95    450.9ms  max    497.9ms  ~  2.9 req/s
+  [  810 tok / dim 1024] n=8 avg   1149.3ms  p50   1131.7ms  p95   1254.1ms  max   1314.3ms  ~  0.9 req/s
+  [ 1618 tok / dim 1024] n=5 avg   2612.0ms  p50   2552.9ms  p95   2951.1ms  max   3048.7ms  ~  0.4 req/s
+  [ 3234 tok / dim 1024] n=3 avg   6748.1ms  p50   6665.2ms  p95   6931.7ms  max   6961.3ms  ~  0.1 req/s
+  [ 6466 tok / dim 1024] n=2 avg  23091.8ms  p50  23091.8ms  p95  23127.6ms  max  23131.5ms  ~  0.0 req/s
+  [ 8192 tok / dim 1024] n=1 avg  33380.4ms  p50  33380.4ms  p95  33380.4ms  max  33380.4ms  ~  0.0 req/s
+
+### qwen3-int8 (OV CPU)  (Qwen3-Embedding-0.6B-int8-ov, max 8192)
+  [  135 tok / dim 1024] n=12 avg    222.2ms  p50    205.7ms  p95    302.9ms  max    305.7ms  ~  4.5 req/s
+  [  540 tok / dim 1024] n=8 avg   1021.1ms  p50   1021.3ms  p95   1029.5ms  max   1031.7ms  ~  1.0 req/s
+  [ 1079 tok / dim 1024] n=5 avg   2457.5ms  p50   2457.7ms  p95   2459.6ms  max   2459.6ms  ~  0.4 req/s
+  [ 2156 tok / dim 1024] n=3 avg   6793.1ms  p50   6765.9ms  p95   6850.1ms  max   6859.5ms  ~  0.1 req/s
+  [ 4312 tok / dim 1024] n=2 avg  22058.5ms  p50  22058.5ms  p95  22105.4ms  max  22110.6ms  ~  0.0 req/s
+  [ 8624 tok / dim 1024] n=1 avg  72321.5ms  p50  72321.5ms  p95  72321.5ms  max  72321.5ms  ~  0.0 req/s
+
+Готово.

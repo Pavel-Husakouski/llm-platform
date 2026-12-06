@@ -64,13 +64,23 @@ data:
         model_info:
           input_cost_per_token: 0.00000174
           output_cost_per_token: 0.00000348
-      # Локальные эмбеддинги (e5-base, TEI на CPU, deploy/embeddings) под alias embed:
-      # OpenAI-совместимый /v1/embeddings, api_key не проверяет. Цены 0 — эмбеддинги локальные.
-      # NPU-версия (deploy/inference) остаётся вторым сервисом, не основным.
+      # Локальные эмбеддинги под два alias (обе OpenAI-совместимый /v1/embeddings, цены 0):
+      #   embed       — e5-base на NPU (deploy/inference), 512 токенов, 768 dim
+      #   embed-qwen3 — Qwen3-Embedding-0.6B int8 на CPU, 8192 токенов, 1024 dim
+      # TEI-CPU (deploy/embeddings) удалён: e5 живёт только на NPU.
       - model_name: embed
         litellm_params:
           model: openai/intfloat/multilingual-e5-base
-          api_base: http://embeddings.tei:80/v1
+          api_base: http://embeddings.inference:80/v1
+          api_key: sk-dummy
+        model_info:
+          mode: embedding
+          input_cost_per_token: 0
+          output_cost_per_token: 0
+      - model_name: embed-qwen3
+        litellm_params:
+          model: openai/Qwen3-Embedding-0.6B-int8-ov
+          api_base: http://embeddings-qwen3-int8.inference:80/v1
           api_key: sk-dummy
         model_info:
           mode: embedding
@@ -146,7 +156,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "8"
+        config/revision: "9"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:

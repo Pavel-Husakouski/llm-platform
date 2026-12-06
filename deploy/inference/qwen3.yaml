@@ -1,0 +1,209 @@
+# Qwen3-Embedding-0.6B (OpenVINO int8) на CPU — второй эмбеддинг платформы.
+# OpenAI-совместимый /v1/embeddings, LiteLLM отдаёт его под alias embed-qwen3.
+# Serving-код впрыснут ConfigMap'ом в готовый образ llm-inference (там уже OpenVINO +
+# optimum-intel) — без пересборки образа. Модель качается в PVC cache один раз и
+# переживает рестарты пода. Динамический shape на CPU — длина контекста до 8192.
+apiVersion: v1
+kind: Service
+metadata:
+  name: embeddings-qwen3-int8
+  labels:
+    app.kubernetes.io/name: embeddings-qwen3-int8
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: embeddings-qwen3-int8
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: embeddings-qwen3-int8-cache
+  labels:
+    app.kubernetes.io/name: embeddings-qwen3-int8
+spec:
+  storageClassName: platform
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen3-embedding-server
+  labels:
+    app.kubernetes.io/name: embeddings-qwen3-int8
+data:
+  qwen3_embeddings.py: |
+    """Qwen3-Embedding-0.6B (OpenVINO int8) на CPU — serving для платформы.
+
+    Модель OpenVINO/Qwen3-Embedding-0.6B-int8-ov (уже IR, export=False). Декодер-only:
+    пулинг по последнему non-pad токену (EOS) + L2-нормировка, как в каноническом
+    Qwen3-Embedding. Динамический shape — латентность зависит от длины контекста.
+    """
+    import os
+    import threading
+    import time
+    from contextlib import asynccontextmanager
+
+    import numpy as np
+    from fastapi import FastAPI, HTTPException
+    from optimum.intel import OVModelForFeatureExtraction
+    from pydantic import BaseModel
+    from transformers import AutoTokenizer
+
+    MODEL_ID = os.environ.get("EMBEDDING_MODEL_ID", "OpenVINO/Qwen3-Embedding-0.6B-int8-ov")
+    DEVICE = os.environ.get("EMBEDDING_DEVICE", "CPU").lower()
+    MAX_LEN = int(os.environ.get("EMBEDDING_MAX_LEN", "8192"))
+
+    _tokenizer: AutoTokenizer | None = None
+    _model: OVModelForFeatureExtraction | None = None
+    # Токенизатор и OpenVINO InferRequest не потокобезопасны (иначе 500 "Infer Request is
+    # busy" под конкурентностью): сериализуем весь шаг инференса одним локом.
+    _lock = threading.Lock()
+
+
+    def load():
+        global _tokenizer, _model
+        t0 = time.time()
+        # padding_side="left" обязателен для Qwen3-Embedding (последний токен = EOS).
+        _tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, padding_side="left")
+        _model = OVModelForFeatureExtraction.from_pretrained(MODEL_ID, export=False, device=DEVICE)
+        print(f"[qwen3-embeddings] {MODEL_ID} on {DEVICE} ready in {time.time() - t0:.1f}s", flush=True)
+
+
+    def last_token_pool(last_hidden_state: np.ndarray, attention_mask: np.ndarray) -> np.ndarray:
+        seq_lens = attention_mask.sum(axis=1) - 1
+        batch = np.arange(last_hidden_state.shape[0])
+        return last_hidden_state[batch, seq_lens]
+
+
+    def embed_one(text: str) -> np.ndarray:
+        enc = _tokenizer([text], padding=True, truncation=True, max_length=MAX_LEN, return_tensors="pt")
+        out = _model(input_ids=enc["input_ids"], attention_mask=enc["attention_mask"])
+        h = out.last_hidden_state
+        if hasattr(h, "cpu"):
+            h = h.cpu().numpy()
+        h = np.asarray(h, dtype=np.float32)
+        mask = enc["attention_mask"].numpy().astype(np.int64)
+        pooled = last_token_pool(h, mask)
+        pooled = pooled / (np.linalg.norm(pooled, axis=-1, keepdims=True) + 1e-9)
+        return pooled[0].astype(np.float32)
+
+
+    class EmbeddingsRequest(BaseModel):
+        input: str | list[str]
+        model: str | None = None
+
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        load()
+        yield
+
+
+    app = FastAPI(title="qwen3-embeddings-int8", lifespan=lifespan)
+
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
+
+    @app.post("/v1/embeddings")
+    def embeddings(req: EmbeddingsRequest):
+        texts = [req.input] if isinstance(req.input, str) else req.input
+        if not texts:
+            raise HTTPException(status_code=400, detail="input is empty")
+        vectors = []
+        prompt_tokens = 0
+        for text in texts:
+            with _lock:
+                prompt_tokens += len(_tokenizer.encode(text, add_special_tokens=True))
+                vectors.append(embed_one(text))
+        return {
+            "object": "list",
+            "data": [{"object": "embedding", "index": i, "embedding": v.tolist()} for i, v in enumerate(vectors)],
+            "model": req.model or MODEL_ID.rsplit("/", 1)[-1],
+            "usage": {"prompt_tokens": prompt_tokens, "total_tokens": prompt_tokens},
+        }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: embeddings-qwen3-int8
+  labels:
+    app.kubernetes.io/name: embeddings-qwen3-int8
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: embeddings-qwen3-int8
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: embeddings-qwen3-int8
+    spec:
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: embeddings
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn", "qwen3_embeddings:app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            - name: EMBEDDING_MODEL_ID
+              value: OpenVINO/Qwen3-Embedding-0.6B-int8-ov
+            - name: EMBEDDING_DEVICE
+              value: CPU
+            - name: EMBEDDING_MAX_LEN
+              value: "8192"
+            - name: HF_HOME
+              value: /cache/hf
+            - name: CACHE_DIR
+              value: /cache/ov
+          ports:
+            - name: http
+              containerPort: 8000
+          volumeMounts:
+            - name: code
+              mountPath: /app/qwen3_embeddings.py
+              subPath: qwen3_embeddings.py
+              readOnly: true
+            - name: cache
+              mountPath: /cache
+          # Первый старт: скачать int8 IR (~0.6GB) + скомпилировать под CPU — до пары минут.
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 6Gi
+      volumes:
+        - name: code
+          configMap:
+            name: qwen3-embedding-server
+        - name: cache
+          persistentVolumeClaim:
+            claimName: embeddings-qwen3-int8-cache

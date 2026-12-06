@@ -27,7 +27,7 @@ TOOLS_DIR      ?= $(HOME)/.local/bin
 REVISION       ?= main
 WAIT_TIMEOUT   ?= 900
 # Application платформы: make wait не ждёт Application тенантов.
-APPS           := llm-platform storage dns dns-cluster edge argo-rollouts prometheus clickhouse s3 postgres langfuse litellm embeddings grafana keycloak n8n dify device-plugins inference
+APPS           := llm-platform storage dns dns-cluster edge argo-rollouts prometheus clickhouse s3 postgres langfuse litellm grafana keycloak n8n dify device-plugins inference
 
 # make tenant NAME=agent NS=agent BUDGET=1 MODELS=deepseek-flash
 # TENANT_MODE=client — внекластерный клиент (Claude Code): только ключ + проект Langfuse.
