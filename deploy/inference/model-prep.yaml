@@ -1,4 +1,4 @@
-# Одноразовая подготовка моделей: экспорт e5-base (эмбеддинги) и whisper-small int8
+# Одноразовая подготовка моделей: экспорт e5-base (эмбеддинги) и whisper-large-v3-turbo int8
 # (транскрибация) в OpenVINO IR на PVC inference-models. Идемпотентно: маркер /models/.ready.
 # Deployment'ы ждут этот маркер initContainer'ом, поэтому поднимаются только после готовности.
 apiVersion: batch/v1
@@ -36,14 +36,19 @@ spec:
               if [ -f /models/.ready ]; then
                 echo "models already prepared"; exit 0
               fi
-              echo "exporting intfloat/multilingual-e5-base -> /models/multilingual-e5-base"
+              # e5-base уже экспортирован, его держит под embeddings (NPU): не пересоздаём,
+              # чтобы не тронуть модель, которая в работе.
+              if [ ! -d /models/multilingual-e5-base ]; then
+                echo "exporting intfloat/multilingual-e5-base -> /models/multilingual-e5-base"
+                optimum-cli export openvino \
+                  --model intfloat/multilingual-e5-base --task feature-extraction \
+                  /models/multilingual-e5-base
+              fi
+              echo "exporting openai/whisper-large-v3-turbo (int8) -> /models/whisper-large-v3-turbo-int8"
               optimum-cli export openvino \
-                --model intfloat/multilingual-e5-base --task feature-extraction \
-                /models/multilingual-e5-base
-              echo "exporting openai/whisper-small (int8) -> /models/whisper-small-int8"
-              optimum-cli export openvino \
-                --model openai/whisper-small --weight-format int8 \
-                /models/whisper-small-int8
+                --model openai/whisper-large-v3-turbo --weight-format int8 \
+                /models/whisper-large-v3-turbo-int8
+              rm -rf /models/whisper-small-int8
               touch /models/.ready
               echo "model-prep done"
           volumeMounts:

@@ -86,11 +86,11 @@ data:
           mode: embedding
           input_cost_per_token: 0
           output_cost_per_token: 0
-      # Локальная транскрибация (whisper-small int8 на iGPU, deploy/inference) под alias
-      # transcribe: OpenAI-совместимый /v1/audio/transcriptions.
+      # Локальная транскрибация (whisper-large-v3-turbo int8 на iGPU, deploy/inference) под
+      # alias transcribe: OpenAI-совместимый /v1/audio/transcriptions.
       - model_name: transcribe
         litellm_params:
-          model: openai/whisper-small
+          model: openai/whisper-large-v3-turbo
           api_base: http://transcription.inference:80/v1
           api_key: sk-dummy
         model_info:
@@ -156,7 +156,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "9"
+        config/revision: "10"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:

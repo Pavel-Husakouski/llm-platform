@@ -13,8 +13,11 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
 from audio import decode_audio
 
-MODEL_PATH = os.environ.get("TRANSCRIPTION_MODEL_PATH", "/models/whisper-small-int8")
+MODEL_PATH = os.environ.get("TRANSCRIPTION_MODEL_PATH", "/models/whisper-large-v3-turbo-int8")
 DEVICE = os.environ.get("TRANSCRIPTION_DEVICE", "GPU")
+# Язык по умолчанию: у Whisper авто-детект на коротких/смешанных роликах ошибается, поэтому
+# без явного language транскрибируем как русский; авто-детект — только по явному запросу.
+DEFAULT_LANGUAGE = os.environ.get("TRANSCRIPTION_DEFAULT_LANGUAGE", "ru")
 
 _pipe = None
 # ASRPipeline не потокобезопасен, generate блокирующий: sync-endpoint (threadpool) + lock,
@@ -49,7 +52,7 @@ def health():
 @app.post("/v1/audio/transcriptions")
 def transcribe(
     file: UploadFile = File(...),
-    model: str = Form("whisper-small"),
+    model: str = Form("whisper-large-v3-turbo"),
     language: str | None = Form(None),
 ):
     data = file.file.read()
@@ -61,8 +64,9 @@ def transcribe(
         raise HTTPException(status_code=400, detail="empty audio")
 
     kwargs = {"task": "transcribe"}
-    if language:
-        kwargs["language"] = language
+    lang = language or DEFAULT_LANGUAGE
+    if lang:
+        kwargs["language"] = lang
 
     t0 = time.time()
     with _lock:

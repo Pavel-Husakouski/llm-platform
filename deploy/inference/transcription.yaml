@@ -1,4 +1,4 @@
-# Транскрибация Whisper-small (int8) на Intel iGPU. OpenAI-совместимый
+# Транскрибация Whisper-large-v3-turbo (int8) на Intel iGPU. OpenAI-совместимый
 # /v1/audio/transcriptions; LiteLLM проксирует его под alias transcribe.
 apiVersion: v1
 kind: Service
@@ -55,16 +55,18 @@ spec:
             - name: INFERENCE_ROLE
               value: transcription
             - name: TRANSCRIPTION_MODEL_PATH
-              value: /models/whisper-small-int8
+              value: /models/whisper-large-v3-turbo-int8
             - name: TRANSCRIPTION_DEVICE
               value: GPU
+            - name: TRANSCRIPTION_DEFAULT_LANGUAGE
+              value: ru
           ports:
             - name: http
               containerPort: 8000
           resources:
             requests:
               cpu: 250m
-              memory: 2Gi
+              memory: 4Gi
             limits:
               gpu.intel.com/i915: "1"
               memory: 8Gi

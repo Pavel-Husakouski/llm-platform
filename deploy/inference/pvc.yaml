@@ -1,5 +1,5 @@
 # Тома инференса на StorageClass platform (переживают переустановку k3s).
-# models — экспортированные OpenVINO IR (e5-base + whisper-small), cache — HF-кэш и
+# models — экспортированные OpenVINO IR (e5-base + whisper-large-v3-turbo), cache — HF-кэш и
 # OpenVINO CACHE_DIR (кэш NPU-компиляции, убирает ~30с холодного старта на каждый рестарт).
 apiVersion: v1
 kind: PersistentVolumeClaim
