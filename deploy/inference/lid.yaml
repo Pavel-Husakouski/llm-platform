@@ -1,0 +1,82 @@
+# Отдельный LID (language identification) — VoxLingua107 ECAPA-TDNN (onnxruntime CPU).
+# Прямой доступ к определению языка вне whisper-транскрибации. Свой POST /v1/audio/language
+# (не OpenAI-совместимый, LiteLLM такой mode не умеет) — наружу через edge nginx lid.llm.internal.
+apiVersion: v1
+kind: Service
+metadata:
+  name: lid
+  labels:
+    app.kubernetes.io/name: lid
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: lid
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lid
+  labels:
+    app.kubernetes.io/name: lid
+spec:
+  replicas: 1
+  # CPU-only, но модель (~83MB) грузится в память при старте: Recreate, чтобы не гонять
+  # два инстанса параллельно.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lid
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lid
+    spec:
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: lid
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: INFERENCE_ROLE
+              value: lid
+            # HF-кэш на PVC inference-cache: модель качается один раз, дальше из кэша.
+            - name: HF_HOME
+              value: /cache/hf
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            # Первый старт качает ~83MB модели в /cache — запас.
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: inference-cache
