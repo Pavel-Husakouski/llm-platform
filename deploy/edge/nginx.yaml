@@ -254,7 +254,7 @@ data:
         }
       }
 
-      # --- Transcription (whisper-large-v3-turbo на iGPU, deploy/inference) ---
+      # --- Transcription (whisper-small на iGPU, deploy/inference) ---
       server {
         listen 443 ssl;
         server_name transcription.llm.internal;
