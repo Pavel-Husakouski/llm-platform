@@ -66,15 +66,18 @@ publish() {
       "CLICKHOUSE_PASSWORD=$ch_password"
   fi
   # БД и роль Postgres тенанта: создаёт postgres(), пароль — из llm/tenant-<name>.
-  local pg_pw
+  # Дефис в имени недопустим в идентификаторе Postgres, поэтому заменяется на `_`
+  # (voice-demo -> роль/БД voice_demo); LiteLLM/Langfuse остаются с исходным $name.
+  local pg_pw pg_name
+  pg_name=${name//-/_}
   pg_pw=$(postgres)
   apply "$ns" platform-postgres \
     "POSTGRES_HOST=$POSTGRES_HOST" \
     "POSTGRES_PORT=5432" \
-    "POSTGRES_DB=$name" \
-    "POSTGRES_USER=$name" \
+    "POSTGRES_DB=$pg_name" \
+    "POSTGRES_USER=$pg_name" \
     "POSTGRES_PASSWORD=$pg_pw" \
-    "DATABASE_URL=postgresql://$name:$pg_pw@$POSTGRES_HOST:5432/$name"
+    "DATABASE_URL=postgresql://$pg_name:$pg_pw@$POSTGRES_HOST:5432/$pg_name"
 }
 
 # pg_sql: SQL из stdin суперпользователем общего Postgres (deploy/postgres), в stdout — вывод
@@ -100,35 +103,35 @@ pg_password() {
 }
 
 # БД и роль Postgres тенанта, печатает пароль роли. Идемпотентно: роль сверяется с паролем из
-# секрета, БД не пересоздаётся. Имя — без дефиса: идентификаторы Postgres без кавычек (то же
-# ограничение, что у ClickHouse). pgvector тенанту даёт template1, отдельно создавать не нужно.
+# секрета, БД не пересоздаётся. Имя — без дефиса: идентификаторы Postgres без кавычек, поэтому
+# дефис заменяется на `_` (voice-demo -> voice_demo). pgvector тенанту даёт template1.
 postgres() {
-  [[ $name =~ - ]] && die "Postgres: NAME=$name с дефисом не подходит, БД и роль Postgres без кавычек"
-  local pw exists
+  local pg_name pw exists
+  pg_name=${name//-/_}
   pw=$(pg_password)
   cat > "$tmp/pg-create.sql" <<SQL
 DO \$\$
 BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$name') THEN
-    CREATE ROLE $name;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$pg_name') THEN
+    CREATE ROLE $pg_name;
   END IF;
 END
 \$\$;
-ALTER ROLE $name WITH LOGIN PASSWORD '$pw' CONNECTION LIMIT 20;
-ALTER ROLE $name SET statement_timeout = '60s';
-ALTER ROLE $name SET idle_in_transaction_session_timeout = '5min';
+ALTER ROLE $pg_name WITH LOGIN PASSWORD '$pw' CONNECTION LIMIT 20;
+ALTER ROLE $pg_name SET statement_timeout = '60s';
+ALTER ROLE $pg_name SET idle_in_transaction_session_timeout = '5min';
 SQL
   pg_sql < "$tmp/pg-create.sql" >/dev/null \
-    || die "Postgres: роль $name не создана (postgres.platform недоступен?)"
-  exists=$(pg_sql <<< "SELECT 1 FROM pg_database WHERE datname = '$name'" \
+    || die "Postgres: роль $pg_name не создана (postgres.platform недоступен?)"
+  exists=$(pg_sql <<< "SELECT 1 FROM pg_database WHERE datname = '$pg_name'" \
     || die "Postgres: postgres.platform недоступен")
   if [ -z "$exists" ]; then
     printf 'CREATE DATABASE %s OWNER %s;\nREVOKE CONNECT ON DATABASE %s FROM PUBLIC;\n' \
-      "$name" "$name" "$name" > "$tmp/pg-db.sql"
-    pg_sql < "$tmp/pg-db.sql" >/dev/null || die "Postgres: БД $name не создана"
-    echo "БД Postgres $name (OWNER $name, vector из template1)" >&2
+      "$pg_name" "$pg_name" "$pg_name" > "$tmp/pg-db.sql"
+    pg_sql < "$tmp/pg-db.sql" >/dev/null || die "Postgres: БД $pg_name не создана"
+    echo "БД Postgres $pg_name (OWNER $pg_name, vector из template1)" >&2
   else
-    echo "БД Postgres $name уже есть, роль сверена с паролем из секрета" >&2
+    echo "БД Postgres $pg_name уже есть, роль сверена с паролем из секрета" >&2
   fi
   echo "$pw"
 }

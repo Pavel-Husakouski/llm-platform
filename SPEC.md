@@ -68,13 +68,15 @@ Root-app платформы называется `llm-platform`, не `root`: т
 |--------------------|------------------------------------------------------|
 | `POSTGRES_HOST`    | `postgres.platform`                                  |
 | `POSTGRES_PORT`    | `5432`                                               |
-| `POSTGRES_DB`      | `<name>`                                             |
-| `POSTGRES_USER`    | `<name>`                                             |
+| `POSTGRES_DB`      | `<pg_name>`                                          |
+| `POSTGRES_USER`    | `<pg_name>`                                          |
 | `POSTGRES_PASSWORD`| из `llm/tenant-<name>`                               |
-| `DATABASE_URL`     | `postgresql://<name>:<пароль>@postgres.platform:5432/<name>` |
+| `DATABASE_URL`     | `postgresql://<pg_name>:<пароль>@postgres.platform:5432/<pg_name>` |
 
-Имя тенанта с ClickHouse или Postgres — без `-`: пароль попадает в под ClickHouse переменной
-`CH_PASSWORD_<user>`, а БД и роль Postgres — идентификаторы без кавычек.
+`<pg_name>` — имя тенанта с `-` → `_` (`voice-demo` → `voice_demo`): дефис недопустим в
+идентификаторе Postgres без кавычек, а LiteLLM/Langfuse остаются с исходным `<name>`. ClickHouse —
+по-прежнему без `-`: пользователь `<name>_writer` создаётся заранее в deploy/clickhouse, пароль
+попадает в под ClickHouse переменной `CH_PASSWORD_<user>`.
 
 - Трейс каждого вызова пишет LiteLLM в проект Langfuse тенанта: у virtual key в
   `metadata.logging` задан колбэк `langfuse_otel` с ключами этого проекта. В проект

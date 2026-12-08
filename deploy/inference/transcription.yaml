@@ -60,6 +60,14 @@ spec:
               value: GPU
             - name: TRANSCRIPTION_DEFAULT_LANGUAGE
               value: ru
+            # LID (language=auto): модель VoxLingua107 ECAPA качается в HF-кэш на первый старт,
+            # дальше берётся из кэша inference-cache.
+            - name: HF_HOME
+              value: /cache/hf
+            - name: LID_MODEL_NAME
+              value: christopherthompson81/voxlingua107-lid-onnx
+            - name: LID_CONFIDENCE_THRESHOLD
+              value: "0.5"
           ports:
             - name: http
               containerPort: 8000
@@ -85,7 +93,12 @@ spec:
           volumeMounts:
             - name: models
               mountPath: /models
+            - name: cache
+              mountPath: /cache
       volumes:
         - name: models
           persistentVolumeClaim:
             claimName: inference-models
+        - name: cache
+          persistentVolumeClaim:
+            claimName: inference-cache

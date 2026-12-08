@@ -293,6 +293,24 @@ data:
         }
       }
 
+      # --- LID (language identification; VoxLingua107 ECAPA-TDNN, deploy/inference) ---
+      server {
+        listen 443 ssl;
+        server_name lid.llm.internal;
+        ssl_certificate     /etc/nginx/tls/tls.crt;
+        ssl_certificate_key /etc/nginx/tls/tls.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        location / {
+          proxy_pass http://lid.inference.svc.cluster.local.:80;
+          proxy_http_version 1.1;
+          proxy_set_header Host              $host;
+          proxy_set_header X-Real-IP         $remote_addr;
+          proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_read_timeout 300s;
+        }
+      }
+
       # --- ClickHouse (HTTP play; native :9000 — hostPort) ---
       server {
         listen 443 ssl;
@@ -356,7 +374,7 @@ spec:
       annotations:
         # Хэш nginx.conf: пересчитывается make edge-config. Изменение заставляет Argo CD
         # перекатить под edge (иначе subPath-монтирование конфиг в живой под не подхватит).
-        checksum/config: 961dbeee5c6eee335d214a6659b630df695fd6dfe9429e8b10220291a5161918
+        checksum/config: 581e6cf40ea34e53d3cc989ead2dd03811371b7a530671321447f0195a78e3f3
     spec:
       containers:
         - name: nginx

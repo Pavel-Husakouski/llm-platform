@@ -2,6 +2,9 @@
 
 Endpoint — OpenAI-совместимый /v1/audio/transcriptions (multipart form-data:
 file, model, language). Аудио декодируется в 16 kHz mono через ffmpeg.
+
+language=auto (или пустой) детектится отдельным LID (lid_model), а не нативным детектом
+Whisper — тот слабее на коротких/смешанных роликах.
 """
 import os
 import threading
@@ -11,12 +14,12 @@ from contextlib import asynccontextmanager
 import openvino_genai
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
+import lid_model
 from audio import decode_audio
 
 MODEL_PATH = os.environ.get("TRANSCRIPTION_MODEL_PATH", "/models/whisper-large-v3-turbo-int8")
 DEVICE = os.environ.get("TRANSCRIPTION_DEVICE", "GPU")
-# Язык по умолчанию (когда language не передан): "ru". У Whisper авто-детект на коротких/смешанных
-# роликах ошибается, поэтому по умолчанию русский; авто-детект — по явному language="auto" (или пустому).
+# Язык по умолчанию (когда language не передан): "ru".
 DEFAULT_LANGUAGE = os.environ.get("TRANSCRIPTION_DEFAULT_LANGUAGE", "ru")
 
 _pipe = None
@@ -38,6 +41,10 @@ def load():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load()
+    try:
+        lid_model.load()
+    except Exception as exc:  # LID не загрузился — обслуживаем без него (auto -> ru)
+        print(f"[transcription] LID load failed (auto -> {DEFAULT_LANGUAGE}): {exc}", flush=True)
     yield
 
 
@@ -64,17 +71,17 @@ def transcribe(
         raise HTTPException(status_code=400, detail="empty audio")
 
     kwargs = {"task": "transcribe"}
-    # language: None -> дефолт (ru); "" или "auto" -> нативный авто-детект Whisper (язык не передаём);
-    # иначе -> явный язык (lowercase, как ждёт Whisper).
+    # language: None -> дефолт (ru); "" или "auto" -> LID-детект (fallback ru); иначе явный язык.
     lang = language if language is not None else DEFAULT_LANGUAGE
     lang = (lang or "").strip().lower()
-    if lang and lang != "auto":
-        kwargs["language"] = lang
+    if lang in ("", "auto"):
+        lang = lid_model.detect_whisper_language(audio) or DEFAULT_LANGUAGE
+    kwargs["language"] = lang
 
     t0 = time.time()
     with _lock:
         result = _pipe.generate(audio, **kwargs)
     text = getattr(result, "text", str(result))
     dur = audio.size / 16000.0
-    print(f"[transcription] {dur:.1f}s audio -> {time.time() - t0:.1f}s", flush=True)
+    print(f"[transcription] {dur:.1f}s audio ({lang}) -> {time.time() - t0:.1f}s", flush=True)
     return {"text": text}

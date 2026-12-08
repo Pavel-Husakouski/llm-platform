@@ -44,7 +44,7 @@ whole_ns=''
 echo "тенант $name:"
 [ -n "$key" ] && echo "  - ключ LiteLLM $name"
 [ -n "$project_id" ] && echo "  - проект Langfuse $name ($project_id) вместе с трейсами"
-[ -n "$(field llm "tenant-$name" POSTGRES_PASSWORD)" ] && echo "  - БД и роль Postgres $name"
+[ -n "$(field llm "tenant-$name" POSTGRES_PASSWORD)" ] && echo "  - БД и роль Postgres ${name//-/_}"
 if [ -n "$whole_ns" ]; then
   echo "  - namespace $ns со всем содержимым"
 elif [ -n "$shared" ]; then
@@ -81,14 +81,15 @@ if [ -n "$project_id" ]; then
   echo "проект Langfuse $name удалён"
 fi
 
-if [ -n "$(field llm "tenant-$name" POSTGRES_PASSWORD)" ] && [[ ! $name =~ - ]]; then
+if [ -n "$(field llm "tenant-$name" POSTGRES_PASSWORD)" ]; then
+  pg_name=${name//-/_}
   $KUBECTL -n platform exec postgres-0 -- \
     env PGPASSWORD="$(get platform postgres POSTGRES_PASSWORD)" \
     psql -v ON_ERROR_STOP=1 -U platform -d postgres \
-    -c "DROP DATABASE IF EXISTS $name WITH (FORCE); DROP ROLE IF EXISTS $name" >/dev/null \
-    || die "Postgres: БД и роль $name не удалены"
+    -c "DROP DATABASE IF EXISTS $pg_name WITH (FORCE); DROP ROLE IF EXISTS $pg_name" >/dev/null \
+    || die "Postgres: БД и роль $pg_name не удалены"
   drop POSTGRES_PASSWORD
-  echo "БД и роль Postgres $name удалены"
+  echo "БД и роль Postgres $pg_name удалены"
 fi
 
 if [ -n "$whole_ns" ]; then
