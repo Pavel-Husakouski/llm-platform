@@ -15,8 +15,8 @@ from audio import decode_audio
 
 MODEL_PATH = os.environ.get("TRANSCRIPTION_MODEL_PATH", "/models/whisper-large-v3-turbo-int8")
 DEVICE = os.environ.get("TRANSCRIPTION_DEVICE", "GPU")
-# Язык по умолчанию: у Whisper авто-детект на коротких/смешанных роликах ошибается, поэтому
-# без явного language транскрибируем как русский; авто-детект — только по явному запросу.
+# Язык по умолчанию (когда language не передан): "ru". У Whisper авто-детект на коротких/смешанных
+# роликах ошибается, поэтому по умолчанию русский; авто-детект — по явному language="auto" (или пустому).
 DEFAULT_LANGUAGE = os.environ.get("TRANSCRIPTION_DEFAULT_LANGUAGE", "ru")
 
 _pipe = None
@@ -64,8 +64,11 @@ def transcribe(
         raise HTTPException(status_code=400, detail="empty audio")
 
     kwargs = {"task": "transcribe"}
-    lang = language or DEFAULT_LANGUAGE
-    if lang:
+    # language: None -> дефолт (ru); "" или "auto" -> нативный авто-детект Whisper (язык не передаём);
+    # иначе -> явный язык (lowercase, как ждёт Whisper).
+    lang = language if language is not None else DEFAULT_LANGUAGE
+    lang = (lang or "").strip().lower()
+    if lang and lang != "auto":
         kwargs["language"] = lang
 
     t0 = time.time()
