@@ -5,3 +5,4 @@ fastapi
 uvicorn[standard]
 python-multipart
 numpy
+onnx-asr[cpu,hub]

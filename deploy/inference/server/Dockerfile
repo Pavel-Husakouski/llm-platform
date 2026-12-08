@@ -17,7 +17,7 @@ RUN python3 -m pip install --no-cache-dir \
 COPY requirements.txt /opt/requirements.txt
 RUN python3 -m pip install --no-cache-dir -r /opt/requirements.txt
 
-COPY main.py embeddings.py transcription.py audio.py qwen3_embeddings.py /app/
+COPY main.py embeddings.py transcription.py audio.py qwen3_embeddings.py parakeet.py /app/
 
 USER openvino
 WORKDIR /app

@@ -274,6 +274,25 @@ data:
         }
       }
 
+      # --- Transcription Parakeet (CPU, запасной; deploy/inference) ---
+      server {
+        listen 443 ssl;
+        server_name transcription-parakeet.llm.internal;
+        ssl_certificate     /etc/nginx/tls/tls.crt;
+        ssl_certificate_key /etc/nginx/tls/tls.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        location / {
+          proxy_pass http://transcription-parakeet.inference.svc.cluster.local.:80;
+          proxy_http_version 1.1;
+          proxy_set_header Host              $host;
+          proxy_set_header X-Real-IP         $remote_addr;
+          proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_read_timeout 3600s;
+          proxy_send_timeout 3600s;
+        }
+      }
+
       # --- ClickHouse (HTTP play; native :9000 — hostPort) ---
       server {
         listen 443 ssl;
@@ -337,7 +356,7 @@ spec:
       annotations:
         # Хэш nginx.conf: пересчитывается make edge-config. Изменение заставляет Argo CD
         # перекатить под edge (иначе subPath-монтирование конфиг в живой под не подхватит).
-        checksum/config: 1a15acc12679a8d1a7378094477af3276c47cfa3c77011d33bc5ea8197d1a46d
+        checksum/config: 961dbeee5c6eee335d214a6659b630df695fd6dfe9429e8b10220291a5161918
     spec:
       containers:
         - name: nginx

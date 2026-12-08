@@ -1,0 +1,83 @@
+# Транскрибация Parakeet-TDT-0.6B-v3 (onnx-asr, CPU int8) — запасной сервис к Whisper.
+# OpenAI-совместимый /v1/audio/transcriptions; LiteLLM проксирует его под alias transcribe-parakeet.
+apiVersion: v1
+kind: Service
+metadata:
+  name: transcription-parakeet
+  labels:
+    app.kubernetes.io/name: transcription-parakeet
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: transcription-parakeet
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transcription-parakeet
+  labels:
+    app.kubernetes.io/name: transcription-parakeet
+spec:
+  replicas: 1
+  # CPU-only, но модель грузится в память при старте: Recreate, чтобы не гонять два инстанса
+  # параллельно (как у whisper на iGPU).
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: transcription-parakeet
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: transcription-parakeet
+    spec:
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: transcription-parakeet
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: INFERENCE_ROLE
+              value: parakeet
+            # HF-кэш на PVC inference-cache: модель качается один раз, дальше из кэша.
+            - name: HF_HOME
+              value: /cache/hf
+            - name: PARAKEET_QUANTIZATION
+              value: int8
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            # Первый старт качает ~1GB модели в /cache — запас до 5 минут.
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: inference-cache

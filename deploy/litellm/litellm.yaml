@@ -97,6 +97,18 @@ data:
           mode: audio_transcription
           input_cost_per_token: 0
           output_cost_per_token: 0
+      # Запасная транскрибация Parakeet-TDT-0.6B-v3 (CPU, deploy/inference) под alias
+      # transcribe-parakeet: тот же OpenAI-совместимый /v1/audio/transcriptions. Смена модели
+      # в приложении — правка model: transcribe <-> transcribe-parakeet.
+      - model_name: transcribe-parakeet
+        litellm_params:
+          model: openai/parakeet-tdt-0.6b-v3
+          api_base: http://transcription-parakeet.inference:80/v1
+          api_key: sk-dummy
+        model_info:
+          mode: audio_transcription
+          input_cost_per_token: 0
+          output_cost_per_token: 0
     router_settings:
       num_retries: 2
       # Если smart недоступен, запрос уходит на fast (как в проекте layers).
@@ -156,7 +168,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "10"
+        config/revision: "11"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:

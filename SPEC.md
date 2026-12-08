@@ -18,7 +18,7 @@
 | `dify`          | `dify`          | chart dify + `deploy/dify`, свои Postgres/Redis/Weaviate |
 | `embeddings`    | `tei`           | `deploy/embeddings`, TEI на CPU, alias `embed` |
 | `device-plugins` | `inteldeviceplugins-system` | `deploy/device-plugins`, Intel GPU/NPU plugin'ы (`gpu.intel.com/i915`, `npu.intel.com/accel`) |
-| `inference`     | `inference`     | `deploy/inference`, эмбеддинги e5-base (NPU) + транскрибация whisper-large-v3-turbo (iGPU), alias `transcribe` |
+| `inference`     | `inference`     | `deploy/inference`, эмбеддинги e5-base (NPU) + транскрибация whisper-large-v3-turbo (iGPU) и parakeet (CPU), alias `transcribe`/`transcribe-parakeet` |
 | `grafana`       | `monitoring`    | chart grafana (grafana-community)          |
 | `keycloak`      | `keycloak`      | `deploy/keycloak`, свой Postgres           |
 
