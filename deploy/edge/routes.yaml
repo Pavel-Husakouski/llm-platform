@@ -54,6 +54,12 @@ spec:
       priority: 1
       middlewares:
         - name: redirect-https
+      # Traefik требует у роутера сервис, но redirectScheme отдаёт 301/308 до него —
+      # до сервиса трафик не доходит. keycloak — валидная заглушка (он и так на http).
+      services:
+        - name: keycloak
+          namespace: keycloak
+          port: 8080
 
 ---
 # --- n8n ---

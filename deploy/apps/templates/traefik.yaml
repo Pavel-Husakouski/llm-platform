@@ -33,6 +33,9 @@ spec:
         providers:
           kubernetesCRD:
             enabled: true
+            # Бэкенды лежат в разных namespace (n8n, grafana, inference…): разрешаем
+            # IngressRoute из edge ссылаться на Service в любом namespace.
+            allowCrossNamespace: true
             # Кластерный TLSStore `default` разрешаем только в namespace edge.
             defaultTLSResourcesNamespace: edge
           kubernetesIngress:
