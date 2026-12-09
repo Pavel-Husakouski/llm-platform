@@ -91,6 +91,384 @@ spec:
                   queryTimeout: "25"
                 secureJsonData:
                   password: $GRAFANA_RO_PASSWORD
+
+        dashboardProviders:
+          dashboardproviders.yaml:
+            apiVersion: 1
+            providers:
+              - name: default
+                orgId: 1
+                folder: ''
+                type: file
+                disableDeletion: false
+                editable: true
+                options:
+                  path: /var/lib/grafana/dashboards/default
+        dashboards:
+          default:
+            traefik-edge:
+              json: |
+                {
+                  "annotations": {
+                    "list": []
+                  },
+                  "editable": true,
+                  "graphTooltip": 1,
+                  "panels": [
+                    {
+                      "id": 1,
+                      "type": "stat",
+                      "title": "Requests/s",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "reqps",
+                          "decimals": 2
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "reduceOptions": {
+                          "calcs": [
+                            "lastNotNull"
+                          ],
+                          "fields": "",
+                          "values": false
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "sum(rate(traefik_entrypoint_requests_total[$__rate_interval]))",
+                          "refId": "A",
+                          "legendFormat": "__auto"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 4,
+                        "w": 3,
+                        "x": 0,
+                        "y": 0
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "type": "stat",
+                      "title": "Open connections",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "short",
+                          "decimals": 0
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "reduceOptions": {
+                          "calcs": [
+                            "lastNotNull"
+                          ],
+                          "fields": "",
+                          "values": false
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "sum(traefik_open_connections)",
+                          "refId": "A",
+                          "legendFormat": "__auto"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 4,
+                        "w": 3,
+                        "x": 3,
+                        "y": 0
+                      }
+                    },
+                    {
+                      "id": 3,
+                      "type": "stat",
+                      "title": "Config reloads",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "short",
+                          "decimals": 0
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "reduceOptions": {
+                          "calcs": [
+                            "lastNotNull"
+                          ],
+                          "fields": "",
+                          "values": false
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "traefik_config_reloads_total",
+                          "refId": "A",
+                          "legendFormat": "__auto"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 4,
+                        "w": 3,
+                        "x": 6,
+                        "y": 0
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "type": "stat",
+                      "title": "Last reload OK",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "bool",
+                          "decimals": 0
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "reduceOptions": {
+                          "calcs": [
+                            "lastNotNull"
+                          ],
+                          "fields": "",
+                          "values": false
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "traefik_config_last_reload_success",
+                          "refId": "A",
+                          "legendFormat": "__auto"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 4,
+                        "w": 3,
+                        "x": 9,
+                        "y": 0
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "type": "timeseries",
+                      "title": "Requests/s by entrypoint",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "reqps",
+                          "custom": {
+                            "drawStyle": "line",
+                            "lineWidth": 1,
+                            "fillOpacity": 10,
+                            "showPoints": "never"
+                          }
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "legend": {
+                          "displayMode": "table",
+                          "placement": "bottom",
+                          "calcs": [
+                            "mean",
+                            "max"
+                          ]
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "sum(rate(traefik_entrypoint_requests_total[$__rate_interval])) by (entrypoint)",
+                          "refId": "A",
+                          "legendFormat": "__auto"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 8,
+                        "w": 6,
+                        "x": 0,
+                        "y": 4
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "type": "timeseries",
+                      "title": "Latency (p99 + avg)",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "s",
+                          "custom": {
+                            "drawStyle": "line",
+                            "lineWidth": 1,
+                            "fillOpacity": 10,
+                            "showPoints": "never"
+                          }
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "legend": {
+                          "displayMode": "table",
+                          "placement": "bottom",
+                          "calcs": [
+                            "mean",
+                            "max"
+                          ]
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "histogram_quantile(0.99, sum(rate(traefik_entrypoint_request_duration_seconds_bucket[$__rate_interval])) by (le))",
+                          "refId": "A",
+                          "legendFormat": "p99"
+                        },
+                        {
+                          "expr": "sum(rate(traefik_entrypoint_request_duration_seconds_sum[$__rate_interval])) / sum(rate(traefik_entrypoint_request_duration_seconds_count[$__rate_interval]))",
+                          "refId": "B",
+                          "legendFormat": "avg"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 8,
+                        "w": 6,
+                        "x": 6,
+                        "y": 4
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "type": "timeseries",
+                      "title": "5xx errors/s",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "short",
+                          "custom": {
+                            "drawStyle": "line",
+                            "lineWidth": 1,
+                            "fillOpacity": 10,
+                            "showPoints": "never"
+                          }
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "legend": {
+                          "displayMode": "table",
+                          "placement": "bottom",
+                          "calcs": [
+                            "mean",
+                            "max"
+                          ]
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "sum(rate(traefik_entrypoint_requests_total{code=~\"5..\"}[$__rate_interval])) by (entrypoint)",
+                          "refId": "A",
+                          "legendFormat": "__auto"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 8,
+                        "w": 6,
+                        "x": 0,
+                        "y": 12
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "type": "timeseries",
+                      "title": "Top services by RPS",
+                      "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                      },
+                      "fieldConfig": {
+                        "defaults": {
+                          "unit": "reqps",
+                          "custom": {
+                            "drawStyle": "line",
+                            "lineWidth": 1,
+                            "fillOpacity": 10,
+                            "showPoints": "never"
+                          }
+                        },
+                        "overrides": []
+                      },
+                      "options": {
+                        "legend": {
+                          "displayMode": "table",
+                          "placement": "bottom",
+                          "calcs": [
+                            "mean",
+                            "max"
+                          ]
+                        }
+                      },
+                      "targets": [
+                        {
+                          "expr": "topk(8, sum by (route) (label_replace(rate(traefik_service_requests_total[$__rate_interval]), \"route\", \"$1\", \"service\", \"edge-(.*)-[a-f0-9]+@kubernetescrd\")))",
+                          "refId": "A",
+                          "legendFormat": "__auto"
+                        }
+                      ],
+                      "gridPos": {
+                        "h": 8,
+                        "w": 6,
+                        "x": 6,
+                        "y": 12
+                      }
+                    }
+                  ],
+                  "refresh": "30s",
+                  "schemaVersion": 39,
+                  "tags": [
+                    "traefik",
+                    "edge"
+                  ],
+                  "templating": {
+                    "list": []
+                  },
+                  "time": {
+                    "from": "now-6h",
+                    "to": "now"
+                  },
+                  "timepicker": {},
+                  "timezone": "browser",
+                  "title": "Traefik edge",
+                  "uid": "traefik-edge",
+                  "version": 1
+                }
+
   destination:
     server: https://kubernetes.default.svc
     namespace: monitoring
