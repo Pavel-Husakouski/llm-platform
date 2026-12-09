@@ -50,3 +50,5 @@ charts:
   grafanaClickhouse: 4.23.4
   # Dify (langgenius/dify-helm).
   dify: 3.13.4
+  # Traefik edge (traefik/traefik), appVersion v3.8.0. CRD завендорены в deploy/traefik-crds.
+  traefik: 43.1.0

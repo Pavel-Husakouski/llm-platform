@@ -1,0 +1,54 @@
+# Traefik edge-контроллер (DaemonSet + hostPort, Service отключён — ServiceLB не нужен).
+# Заменяет nginx edge: терминирует TLS по wildcard *.llm.internal (TLSStore default в
+# deploy/edge/tlsstore.yaml) и роутит по IngressRoute (deploy/edge/routes.yaml) без рестарта.
+#
+# ФАЗА 0 (стадирование): hostPort 8080/8443, чтобы не конфликтовать с живым nginx на 80/443.
+# ФАЗА 1 (cutover): поменять на web.hostPort=80, websecure.hostPort=443 и удалить nginx.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: traefik
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://traefik.github.io/charts
+    chart: traefik
+    targetRevision: {{ .Values.charts.traefik }}
+    helm:
+      valuesObject:
+        deployment:
+          kind: DaemonSet
+        service:
+          enabled: false
+        ports:
+          web:
+            hostPort: 8080
+          websecure:
+            hostPort: 8443
+        providers:
+          kubernetesCRD:
+            enabled: true
+            # Кластерный TLSStore `default` разрешаем только в namespace edge.
+            defaultTLSResourcesNamespace: edge
+          kubernetesIngress:
+            enabled: false
+        ingressClass:
+          enabled: false
+        log:
+          level: INFO
+        accessLog:
+          enabled: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: edge
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

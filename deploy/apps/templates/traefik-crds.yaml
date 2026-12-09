@@ -1,0 +1,30 @@
+# CRD Traefik (traefik.io/*) отдельным Application. Helm-чарт ставит CRD из каталога crds/
+# только при `helm install` (не при upgrade) и Argo CD их не рендерит (helm template), поэтому
+# вендорим их в git (deploy/traefik-crds) и применяем здесь.
+#
+# prune выключен намеренно: удаление CRD каскадом снесло бы все IngressRoute/TLSStore.
+# ServerSideApply — чтобы не упираться в лимит аннотации last-applied-configuration на крупных CRD.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: traefik-crds
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: {{ .Values.repoURL }}
+    targetRevision: {{ .Values.targetRevision }}
+    path: deploy/traefik-crds
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+    automated:
+      prune: false
+      selfHeal: true

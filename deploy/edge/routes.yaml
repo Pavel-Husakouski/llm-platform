@@ -1,0 +1,298 @@
+# Маршруты edge (Traefik IngressRoute) — замена server-блокам nginx из nginx.yaml.
+# Traefik применяет эти объекты по watch (Kubernetes API) без рестарта: добавление сервиса
+# = новый IngressRoute + commit, под Traefik не перезапускается.
+#
+# Всё, что nginx делал вручную, Traefik делает сам: X-Forwarded-For/Proto/Host/Port,
+# X-Real-IP, прокидывание Host ($host, важно для SigV4 presigned S3), WebSocket (нативно).
+# Лимита на размер тела нет (у nginx был client_max_body_size 100m — здесь не нужен).
+# Таймаутов на чтение ответа нет по умолчанию — долгий инференс (transcription/embeddings)
+# не оборвётся (у nginx были proxy_read_timeout 3600s).
+
+---
+# Редирект :80 -> https для всех хостов, кроме keycloak (он остаётся на http).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-https
+  namespace: edge
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
+
+---
+# Keycloak — issuer SSO остаётся на http (поды валидируют токены по нему без CA).
+# Явный приоритет выше catch-all редиректа.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: keycloak
+  namespace: edge
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: 'Host(`keycloak.llm.internal`)'
+      priority: 100
+      services:
+        - name: keycloak
+          namespace: keycloak
+          port: 8080
+
+---
+# Всё остальное на :80 -> 301 https. Приоритет ниже, чем у keycloak.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: http-to-https
+  namespace: edge
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: 'HostRegexp(`{host:.+}`)'
+      priority: 1
+      middlewares:
+        - name: redirect-https
+
+---
+# --- n8n ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: n8n
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`n8n.llm.internal`)'
+      services:
+        - name: n8n
+          namespace: n8n
+          port: 5678
+
+---
+# --- Argo CD ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: argocd
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`argocd.llm.internal`)'
+      services:
+        - name: argocd-server
+          namespace: argocd
+          port: 80
+
+---
+# --- Grafana ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: grafana
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`grafana.llm.internal`)'
+      services:
+        - name: grafana
+          namespace: monitoring
+          port: 3000
+
+---
+# --- Langfuse ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: langfuse
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`langfuse.llm.internal`)'
+      services:
+        - name: langfuse-web
+          namespace: langfuse
+          port: 3000
+
+---
+# --- S3 (SeaweedFS, namespace platform) ---
+# Presigned-URL экспорта Langfuse: host в подписи — s3.llm.internal. Traefik по умолчанию
+# передаёт исходный Host (passHostHeader=true), поэтому SigV4 по Host-заголовку сходится.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: s3
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`s3.llm.internal`)'
+      services:
+        - name: s3-all-in-one
+          namespace: platform
+          port: 8333
+
+---
+# --- LiteLLM ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: litellm
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`litellm.llm.internal`)'
+      services:
+        - name: litellm
+          namespace: llm
+          port: 4000
+
+---
+# --- Trainer (тенант agent) ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: trainer
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`trainer.llm.internal`)'
+      services:
+        - name: agent-deploy-lab
+          namespace: agent-deploy-lab
+          port: 13000
+
+---
+# --- Prometheus ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: prometheus
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`prometheus.llm.internal`)'
+      services:
+        - name: prometheus-server
+          namespace: monitoring
+          port: 9090
+
+---
+# --- Embeddings (e5-base на NPU, deploy/inference) ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: embeddings
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`embeddings.llm.internal`)'
+      services:
+        - name: embeddings
+          namespace: inference
+          port: 80
+
+---
+# --- Transcription (whisper-small на iGPU, deploy/inference) ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transcription
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`transcription.llm.internal`)'
+      services:
+        - name: transcription
+          namespace: inference
+          port: 80
+
+---
+# --- Transcription Parakeet (CPU, запасной; deploy/inference) ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transcription-parakeet
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`transcription-parakeet.llm.internal`)'
+      services:
+        - name: transcription-parakeet
+          namespace: inference
+          port: 80
+
+---
+# --- LID (language identification; VoxLingua107 ECAPA-TDNN, deploy/inference) ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: lid
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`lid.llm.internal`)'
+      services:
+        - name: lid
+          namespace: inference
+          port: 80
+
+---
+# --- ClickHouse (HTTP play; native :9000 — hostPort) ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: clickhouse
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`clickhouse.llm.internal`)'
+      services:
+        - name: clickhouse
+          namespace: platform
+          port: 8123
+
+---
+# --- Dify (wildcard поддоменов; Caddy дальше сам роутит по Host) ---
+# *.dify.llm.internal — ровно один поддомен (console/api/app/files/trigger/enterprise),
+# как и nginx server_name *.dify.llm.internal. Апекс dify.llm.internal не матчится.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dify
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'HostRegexp(`{sub:[^.]+}.dify.llm.internal`)'
+      services:
+        - name: dify-gateway-svc
+          namespace: dify
+          port: 80
