@@ -50,7 +50,7 @@ spec:
   entryPoints: [web]
   routes:
     - kind: Rule
-      match: 'HostRegexp(`{host:.+}`)'
+      match: 'Host(`*`)'
       priority: 1
       middlewares:
         - name: redirect-https
@@ -297,7 +297,7 @@ spec:
   entryPoints: [websecure]
   routes:
     - kind: Rule
-      match: 'HostRegexp(`{sub:[^.]+}.dify.llm.internal`)'
+      match: 'Host(`*.dify.llm.internal`)'
       services:
         - name: dify-gateway-svc
           namespace: dify
