@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Приватный CA платформы и wildcard-сертификат *.llm.internal для nginx edge (deploy/edge).
+# Приватный CA платформы и wildcard-сертификат *.llm.internal для edge (Traefik, deploy/edge).
 # Ключ CA хранится на хосте k3s (${SECRETS_DIR}/edge-tls, как бэкап секретов) и в локальном
-# каталоге .edge-tls (в git его нет, см. .gitignore). Сертификат nginx кладётся в Secret
+# каталоге .edge-tls (в git его нет, см. .gitignore). Сертификат кладётся в Secret
 # edge/edge-tls (type kubernetes.io/tls) — Argo CD его не отслеживает (нет в git), под edge
 # монтирует по secretName. Let's Encrypt для .internal невозможен (нет публичного DNS), поэтому
 # свой CA: его корень ca.crt надо один раз доверить на клиентах.
@@ -43,7 +43,7 @@ if [ ! -s "$local_ca/ca.key" ] || [ ! -s "$local_ca/ca.crt" ]; then
   fi
 fi
 
-# Wildcard-сертификат nginx на *.llm.internal (и голый llm.internal). В $tmp (из lib.sh) —
+# Wildcard-сертификат на *.llm.internal (и голый llm.internal). В $tmp (из lib.sh) —
 # он уже на trap-очистке.
 openssl req -new -newkey rsa:2048 -nodes -keyout "$tmp/tls.key" -out "$tmp/server.csr" \
   -subj "/CN=*.llm.internal"

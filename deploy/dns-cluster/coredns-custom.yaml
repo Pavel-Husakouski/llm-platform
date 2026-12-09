@@ -1,5 +1,5 @@
 # Внутрикластерный DNS для issuer Keycloak: поды (Grafana/LiteLLM/Langfuse/Argo CD валидируют
-# OIDC-issuer) резолвят keycloak.llm.internal -> хост (nginx edge :80). Точечный hosts, а НЕ
+# OIDC-issuer) резолвят keycloak.llm.internal -> хост (edge Traefik :80). Точечный hosts, а НЕ
 # forward в dnsmasq: у подов в search-доменах есть llm.internal, и жадный wildcard dnsmasq
 # (*.llm.internal) отвечал бы на foo.svc.cluster.local.llm.internal хост-IP, ломая сервис-DNS.
 # Corefile k3s уже импортирует этот ConfigMap: import /etc/coredns/custom/*.server.

@@ -21,6 +21,11 @@ spec:
       valuesObject:
         deployment:
           kind: DaemonSet
+          podAnnotations:
+            # Prometheus скрейпит поды по prometheus.io/* (job kubernetes-pods) — Service не нужен.
+            prometheus.io/scrape: "true"
+            prometheus.io/port: "9100"
+            prometheus.io/path: "/metrics"
         # hostPort на одном узле нельзя делить между подами: surge (maxSurge=1) заводит новый
         # под, пока старый держит порт, и тот висит Pending. Гасим старый, потом поднимаем
         # новый (Recreate-поведение), как было у nginx edge.

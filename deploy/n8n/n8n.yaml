@@ -60,7 +60,7 @@ spec:
               value: 0.0.0.0
             - name: N8N_PORT
               value: "5678"
-            # TLS терминирует nginx edge (deploy/edge) на https://n8n.llm.internal, сам n8n
+            # TLS терминирует edge (Traefik, deploy/edge) на https://n8n.llm.internal, сам n8n
             # остаётся http:5678 внутри кластера. Внешние адреса задаём явно, иначе n8n соберёт
             # их из Host/порта и webhook'и укажут на внутренний http.
             - name: N8N_PROTOCOL

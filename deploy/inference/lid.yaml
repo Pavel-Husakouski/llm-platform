@@ -1,6 +1,6 @@
 # Отдельный LID (language identification) — VoxLingua107 ECAPA-TDNN (onnxruntime CPU).
 # Прямой доступ к определению языка вне whisper-транскрибации. Свой POST /v1/audio/language
-# (не OpenAI-совместимый, LiteLLM такой mode не умеет) — наружу через edge nginx lid.llm.internal.
+# (не OpenAI-совместимый, LiteLLM такой mode не умеет) — наружу через edge (Traefik) lid.llm.internal.
 apiVersion: v1
 kind: Service
 metadata:
