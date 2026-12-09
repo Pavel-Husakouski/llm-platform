@@ -23,6 +23,14 @@ spec:
       valuesObject:
         deployment:
           kind: DaemonSet
+        # hostPort на одном узле нельзя делить между подами: surge (maxSurge=1) заводит новый
+        # под, пока старый держит порт, и тот висит Pending. Гасим старый, потом поднимаем
+        # новый (Recreate-поведение), как было у nginx edge.
+        updateStrategy:
+          type: RollingUpdate
+          rollingUpdate:
+            maxUnavailable: 1
+            maxSurge: 0
         service:
           enabled: false
         ports:
