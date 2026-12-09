@@ -1,9 +1,7 @@
 # Traefik edge-контроллер (DaemonSet + hostPort, Service отключён — ServiceLB не нужен).
-# Заменяет nginx edge: терминирует TLS по wildcard *.llm.internal (TLSStore default в
-# deploy/edge/tlsstore.yaml) и роутит по IngressRoute (deploy/edge/routes.yaml) без рестарта.
-#
-# ФАЗА 0 (стадирование): hostPort 8080/8443, чтобы не конфликтовать с живым nginx на 80/443.
-# ФАЗА 1 (cutover): поменять на web.hostPort=80, websecure.hostPort=443 и удалить nginx.yaml.
+# Терминирует TLS по wildcard *.llm.internal (TLSStore default в deploy/edge/tlsstore.yaml) и
+# роутит по IngressRoute (deploy/edge/routes.yaml) без рестарта. hostPort 80/443 на узле k3s —
+# NodePort не умеет 443 (как было у nginx edge).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -35,9 +33,9 @@ spec:
           enabled: false
         ports:
           web:
-            hostPort: 8080
+            hostPort: 80
           websecure:
-            hostPort: 8443
+            hostPort: 443
         providers:
           kubernetesCRD:
             enabled: true
