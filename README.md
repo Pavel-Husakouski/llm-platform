@@ -64,8 +64,9 @@ TARGET=kind` удаляет kind-кластер).
 | ClickHouse | https://clickhouse.llm.internal/play, native clickhouse.llm.internal:9000 | — (port-forward) | clickhouse, `make clickhouse-password` |
 | Postgres   | postgres.llm.internal:5432 (LAN), postgres.platform:5432 (в кластере) | — (port-forward) | роль `<name>`, пароль в `platform-postgres`   |
 
-В k3s HTTPS даёт `edge` (`deploy/edge`): nginx на hostPort 80/443 терминирует TLS по wildcard
-`*.llm.internal`/`*.dify.llm.internal` и проксирует по Host-заголовку. Сертификат выпускает
+В k3s HTTPS даёт `edge` (`deploy/edge`): Traefik на hostPort 80/443 терминирует TLS по wildcard
+`*.llm.internal`/`*.dify.llm.internal` и проксирует по Host-заголовку (роутинг — `IngressRoute`,
+новый сервис добавляется без рестарта Traefik). Сертификат выпускает
 приватный CA (`make edge-tls`; Let's Encrypt для `.internal` невозможен), его корень `ca.crt`
 надо один раз установить как доверенный на каждом устройстве LAN, иначе браузер предупредит
 (шифрование работает и без этого). NodePort-ы пользовательских сервисов сняты — наружу только

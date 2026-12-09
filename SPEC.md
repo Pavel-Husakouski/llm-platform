@@ -7,7 +7,9 @@
 | `llm-platform`  | `argocd`        | root-app, chart `deploy/apps`              |
 | `storage`       | —               | `deploy/storage`, StorageClass `platform`  |
 | `dns`           | `dns`           | `deploy/dns`, dnsmasq hostPort 53, `*.llm.internal` |
-| `edge`          | `edge`          | `deploy/edge`, nginx hostPort 80/443, TLS wildcard `*.llm.internal` |
+| `edge`          | `edge`          | `deploy/edge`, Traefik IngressRoute, TLS wildcard `*.llm.internal` |
+| `traefik`       | `edge`          | chart traefik, DaemonSet hostPort 80/443 (контроллер edge) |
+| `traefik-crds`  | —               | `deploy/traefik-crds`, CRD traefik.io/* |
 | `argo-rollouts` | `argo-rollouts` | chart argo-rollouts                        |
 | `prometheus`    | `monitoring`    | chart prometheus, только server            |
 | `clickhouse`    | `platform`      | `deploy/clickhouse`, общий                 |

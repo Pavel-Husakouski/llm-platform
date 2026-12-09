@@ -4,8 +4,8 @@ metadata:
   name: edge
   namespace: argocd
   annotations:
-    # После n8n (sync-wave 0): nginx резолвит upstream n8n.n8n.svc.cluster.local при старте,
-    # Service n8n к этому моменту уже создан.
+    # После traefik (sync-wave 0) и traefik-crds (sync-wave -1): IngressRoute применяются,
+    # когда CRD установлены и контроллер запущен. Роутинг по бэкендам — динамический.
     argocd.argoproj.io/sync-wave: "1"
   finalizers:
     - resources-finalizer.argocd.argoproj.io
