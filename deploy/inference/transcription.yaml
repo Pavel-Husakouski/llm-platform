@@ -67,7 +67,11 @@ spec:
             - name: LID_MODEL_NAME
               value: christopherthompson81/voxlingua107-lid-onnx
             - name: LID_CONFIDENCE_THRESHOLD
-              value: "0.5"
+              value: "0.7"
+            - name: LID_MIN_DURATION_SECONDS
+              value: "3.0"
+            - name: LID_LANG_WHITELIST
+              value: "ru,en,uk,de,fr,es,it,pt,pl,tr"
           ports:
             - name: http
               containerPort: 8000

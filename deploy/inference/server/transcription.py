@@ -71,17 +71,25 @@ def transcribe(
         raise HTTPException(status_code=400, detail="empty audio")
 
     kwargs = {"task": "transcribe"}
-    # language: None -> дефолт (ru); "" или "auto" -> LID-детект (fallback ru); иначе явный язык.
+    # language: None -> дефолт (ru); ""/"auto" -> LID-детект, а на промахе язык не форсим
+    # (нативный детект Whisper) — фолбек на ru давал «перевод» на нерусской речи;
+    # иначе -> явный язык (lowercase).
     lang = language if language is not None else DEFAULT_LANGUAGE
     lang = (lang or "").strip().lower()
+    effective = "native"  # что реально ушло в Whisper (для лога)
     if lang in ("", "auto"):
-        lang = lid_model.detect_whisper_language(audio) or DEFAULT_LANGUAGE
-    kwargs["language"] = lang
+        detected = lid_model.detect_whisper_language(audio)
+        if detected:
+            kwargs["language"] = detected
+            effective = detected
+    else:
+        kwargs["language"] = lang
+        effective = lang
 
     t0 = time.time()
     with _lock:
         result = _pipe.generate(audio, **kwargs)
     text = getattr(result, "text", str(result))
     dur = audio.size / 16000.0
-    print(f"[transcription] {dur:.1f}s audio ({lang}) -> {time.time() - t0:.1f}s", flush=True)
+    print(f"[transcription] {dur:.1f}s audio ({effective}) -> {time.time() - t0:.1f}s", flush=True)
     return {"text": text}

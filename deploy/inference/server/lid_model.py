@@ -12,7 +12,17 @@ import time
 import numpy as np
 
 LID_MODEL_NAME = os.environ.get("LID_MODEL_NAME", "christopherthompson81/voxlingua107-lid-onnx")
-LID_CONFIDENCE_THRESHOLD = float(os.environ.get("LID_CONFIDENCE_THRESHOLD", "0.5"))
+LID_CONFIDENCE_THRESHOLD = float(os.environ.get("LID_CONFIDENCE_THRESHOLD", "0.7"))
+# На клипах короче этого LID ненадёжен (VoxLingua107 уверенно ошибается на <3–5с, см. LID-gate-plan.md):
+# язык не форсим, Whisper детектит сам.
+LID_MIN_DURATION_SECONDS = float(os.environ.get("LID_MIN_DURATION_SECONDS", "3.0"))
+# Whitelist языков, которые LID может вернуть в Whisper: на коротких клипах вылезает уверенная
+# экзотика (ba/is/sr), и Whisper декодирует в неё. Пустая строка отключает whitelist.
+LID_LANG_WHITELIST = frozenset(
+    c.strip().lower()
+    for c in os.environ.get("LID_LANG_WHITELIST", "ru,en,uk,de,fr,es,it,pt,pl,tr").split(",")
+    if c.strip()
+)
 
 # Whisper (large-v3 / turbo) поддерживает эти 100 кодов. VoxLingua107 отдаёт ISO-коды,
 # в основном совпадающие; единственное расхождение — иврит: VoxLingua `iw` → Whisper `he`.
@@ -82,9 +92,16 @@ def predict(audio: np.ndarray) -> dict | None:
 
 
 def detect_whisper_language(audio: np.ndarray) -> str | None:
-    """Whisper-код языка либо None: низкий confidence или код не мапится в Whisper."""
+    """Whisper-код языка либо None: короткий клип, низкий confidence, язык вне whitelist
+    или код не мапится в Whisper."""
+    if audio.size / 16000.0 < LID_MIN_DURATION_SECONDS:
+        return None
     pred = predict(audio)
     if pred is None or pred["confidence"] < LID_CONFIDENCE_THRESHOLD:
         return None
     code = ISO_TO_WHISPER.get(pred["iso"], pred["iso"])
-    return code if code in WHISPER_LANGS else None
+    if code not in WHISPER_LANGS:
+        return None
+    if LID_LANG_WHITELIST and code not in LID_LANG_WHITELIST:
+        return None
+    return code
