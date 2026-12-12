@@ -278,7 +278,7 @@ spec:
   entryPoints: [websecure]
   routes:
     - kind: Rule
-      match: 'Host(`lid.llm.internal`)'
+      match: 'Host(`lid-voxlingua107.llm.internal`)'
       services:
         - name: lid
           namespace: inference
