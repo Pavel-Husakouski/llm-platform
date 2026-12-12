@@ -48,7 +48,7 @@ spec:
             - name: INFERENCE_ROLE
               value: transcription
             - name: TRANSCRIPTION_MODEL_ID
-              value: openai/whisper-large-v3-turbo
+              value: deepdml/faster-whisper-large-v3-turbo-ct2
             - name: TRANSCRIPTION_DEVICE
               value: cuda
             - name: TRANSCRIPTION_COMPUTE_TYPE
@@ -77,7 +77,7 @@ spec:
             limits:
               nvidia.com/gpu: "1"
               memory: 8Gi
-          # Первый старт: скачать whisper-large-v3-turbo (~1.6GB) + CT2-конверсия faster-whisper.
+          # Первый старт: скачать готовую CT2-модель (~1.6GB), без конверсии.
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
