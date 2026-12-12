@@ -65,9 +65,8 @@ data:
           input_cost_per_token: 0.00000174
           output_cost_per_token: 0.00000348
       # Локальные эмбеддинги под два alias (обе OpenAI-совместимый /v1/embeddings, цены 0):
-      #   embed       — e5-base на NPU (deploy/inference), 512 токенов, 768 dim
-      #   embed-qwen3 — Qwen3-Embedding-0.6B int8 на CPU, 8192 токенов, 1024 dim
-      # TEI-CPU (deploy/embeddings) удалён: e5 живёт только на NPU.
+      #   embed       — e5-base на CUDA (deploy/inference), 512 токенов, 768 dim
+      #   embed-qwen3 — Qwen3-Embedding-0.6B fp16 на CUDA, 8192 токенов, 1024 dim
       - model_name: embed
         litellm_params:
           model: openai/intfloat/multilingual-e5-base
@@ -86,7 +85,7 @@ data:
           mode: embedding
           input_cost_per_token: 0
           output_cost_per_token: 0
-      # Локальная транскрибация (whisper-large-v3-turbo int8 на iGPU, deploy/inference) под
+      # Локальная транскрибация (faster-whisper-large-v3-turbo CT2 на CUDA, deploy/inference) под
       # alias transcribe: OpenAI-совместимый /v1/audio/transcriptions.
       - model_name: transcribe
         litellm_params:
@@ -97,7 +96,7 @@ data:
           mode: audio_transcription
           input_cost_per_token: 0
           output_cost_per_token: 0
-      # Запасная транскрибация Parakeet-TDT-0.6B-v3 (CPU, deploy/inference) под alias
+      # Запасная транскрибация Parakeet-TDT-0.6B-v3 (CUDA, deploy/inference) под alias
       # transcribe-parakeet: тот же OpenAI-совместимый /v1/audio/transcriptions. Смена модели
       # в приложении — правка model: transcribe <-> transcribe-parakeet.
       - model_name: transcribe-parakeet

@@ -200,7 +200,7 @@ spec:
           port: 9090
 
 ---
-# --- Embeddings (e5-base на NPU, deploy/inference) ---
+# --- Embeddings (e5-base на CUDA, deploy/inference) ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -217,7 +217,24 @@ spec:
           port: 80
 
 ---
-# --- Transcription (whisper-small на iGPU, deploy/inference) ---
+# --- Embeddings Qwen3 (Qwen3-Embedding-0.6B на CUDA, deploy/inference) ---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: embeddings-qwen3-int8
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`qwen3.llm.internal`)'
+      services:
+        - name: embeddings-qwen3-int8
+          namespace: inference
+          port: 80
+
+---
+# --- Transcription (faster-whisper-large-v3-turbo CT2 на CUDA, deploy/inference) ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -234,7 +251,7 @@ spec:
           port: 80
 
 ---
-# --- Transcription Parakeet (CPU, запасной; deploy/inference) ---
+# --- Transcription Parakeet (CUDA, запасной; deploy/inference) ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
