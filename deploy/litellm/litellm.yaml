@@ -167,7 +167,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "12"
+        config/revision: "13"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:
