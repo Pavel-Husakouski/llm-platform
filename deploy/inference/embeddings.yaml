@@ -35,6 +35,7 @@ spec:
       labels:
         app.kubernetes.io/name: embeddings
     spec:
+      runtimeClassName: nvidia
       securityContext:
         runAsUser: 1001
         runAsGroup: 1001
