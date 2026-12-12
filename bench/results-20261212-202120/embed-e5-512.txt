@@ -1,0 +1,16 @@
+Bombarding http://localhost:18080/v1/embeddings with 20 request(s) using 1 connection(s)
+ 0 / 20    0.00% 0 / 20    0.00% 0 / 20    0.00% 1 / 20    5.00% 1/s 00m11s 1 / 20    5.00% 1/s 00m11s 3 / 20   15.00% 2/s 00m05s 5 / 20   25.00% 4/s 00m03s 7 / 20   35.00% 4/s 00m02s 9 / 20   45.00% 5/s 00m01s 10 / 20   50.00% 5/s 00m01s 11 / 20   55.00% 5/s 00m01s 12 / 20   60.00% 5/s 00m01s 13 / 20   65.00% 5/s 00m01s 14 / 20   70.00% 5/s 00m01s 15 / 20   75.00% 5/s 16 / 20   80.00% 5/s 17 / 20   85.00% 5/s 19 / 20   95.00% 5/s 20 / 20  100.00% 5/s 20 / 20  100.00% 5/s 3s
+Done!
+Statistics        Avg      Stdev        Max
+  Reqs/sec         5.92      15.91      91.35
+  Latency      175.56ms   112.00ms   594.80ms
+  Latency Distribution
+     50%   113.85ms
+     75%   203.35ms
+     90%   208.48ms
+     95%   307.97ms
+     99%   594.80ms
+  HTTP codes:
+    1xx - 0, 2xx - 20, 3xx - 0, 4xx - 0, 5xx - 0
+    others - 0
+  Throughput:   112.48KB/s
