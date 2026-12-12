@@ -1,0 +1,17 @@
+# nvidia-device-plugin (k8s-device-plugin) — time-slicing одной RTX 2000 Ada на 8 срезов
+# nvidia.com/gpu. Нужно, чтобы несколько подов инференса (whisper/embeddings/parakeet/…)
+# делили единственную физическую GPU. Память не делится (16 ГБ общие), compute — тайм-срез.
+#
+# Применить: helm upgrade nvidia-device-plugin nvdp/nvidia-device-plugin -n kube-system -f <this>
+runtimeClassName: nvidia
+config:
+  default: default
+  map:
+    default: |-
+      version: v1
+      sharing:
+        timeSlicing:
+          renameByDefault: false
+          resources:
+            - name: nvidia.com/gpu
+              replicas: 8

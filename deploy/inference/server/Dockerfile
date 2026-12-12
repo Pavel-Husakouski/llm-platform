@@ -1,26 +1,32 @@
-# Serving-образ транскрибации (iGPU) и эмбеддингов (NPU) на OpenVINO.
-# База openvino/ubuntu24_runtime уже несёт Level Zero (GPU+NPU), прошивку NPU и плагины
-# OpenVINO — добавляем только инференс-стек и serving-обвязку (FastAPI).
-FROM openvino/ubuntu24_runtime:latest
+# Serving-образ инференса на NVIDIA CUDA. Один образ, пять ролей (INFERENCE_ROLE):
+#   embeddings     -> e5-base (torch CUDA)
+#   qwen3          -> Qwen3-Embedding-0.6B (torch CUDA)
+#   transcription  -> Whisper-large-v3-turbo (faster-whisper/CTranslate2 CUDA)
+#   parakeet       -> Parakeet-TDT-0.6B-v3 (NeMo CUDA)
+#   lid            -> VoxLingua107 ECAPA-TDNN (onnxruntime CPU — вспомогательный, GPU не нужен)
+# База nvidia/cuda несёт CUDA runtime + cuBLAS/cuDNN; torch ставим CUDA-сборкой (cu128).
+FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
 
-USER root
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_BREAK_SYSTEM_PACKAGES=1
 
-# ffmpeg — декодирование загруженного аудио (mp3/m4a/webm) в 16 kHz mono float32.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-pip ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-# torch/torchvision строго одной CPU-сборки: иначе pip дотянет CUDA-колёса (~GB) и
-# torchvision'ы C++ ops не зарегистрируются против CPU-torch (RuntimeError: torchvision::nms).
-RUN python3 -m pip install --no-cache-dir \
-    torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# torch/torchaudio строго CUDA-сборки: ставим первыми, чтобы nemo_toolkit/transformers
+# не перетянули CPU-колёса torch. pip НЕ апгрейдим — в образе он Debian-ский (24.0),
+# и `pip install --upgrade pip` падает на RECORD-файле; 24.0 хватает.
+RUN python3 -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 
 COPY requirements.txt /opt/requirements.txt
-RUN python3 -m pip install --no-cache-dir -r /opt/requirements.txt
+RUN python3 -m pip install -r /opt/requirements.txt
 
 COPY main.py embeddings.py transcription.py audio.py qwen3_embeddings.py parakeet.py lid_model.py lid.py /app/
 
-USER openvino
 WORKDIR /app
 EXPOSE 8000
 
+# runAsUser/runAsGroup задают манифесты (securityContext: 1001); в образе остаёмся root.
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

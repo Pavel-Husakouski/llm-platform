@@ -1,4 +1,4 @@
-# Транскрибация Whisper-large-v3-turbo (int8) на Intel iGPU. OpenAI-совместимый
+# Транскрибация Whisper-large-v3-turbo (faster-whisper) на NVIDIA CUDA. OpenAI-совместимый
 # /v1/audio/transcriptions; LiteLLM проксирует его под alias transcribe.
 apiVersion: v1
 kind: Service
@@ -23,7 +23,7 @@ metadata:
     app.kubernetes.io/name: transcription
 spec:
   replicas: 1
-  # Single-replica + extended resource (iGPU): RollingUpdate дедлочит — новый под Pending,
+  # Single-replica + extended resource (GPU): RollingUpdate дедлочит — новый под Pending,
   # пока старый не отдаст устройство. Recreate гасит старый под первым.
   strategy:
     type: Recreate
@@ -39,14 +39,6 @@ spec:
         runAsUser: 1001
         runAsGroup: 1001
         fsGroup: 1001
-      initContainers:
-        - name: wait-models
-          image: llm-inference:latest
-          imagePullPolicy: IfNotPresent
-          command: ["bash", "-c", "until [ -f /models/.ready ]; do echo 'waiting for models'; sleep 5; done"]
-          volumeMounts:
-            - name: models
-              mountPath: /models
       containers:
         - name: transcription
           image: llm-inference:latest
@@ -54,10 +46,12 @@ spec:
           env:
             - name: INFERENCE_ROLE
               value: transcription
-            - name: TRANSCRIPTION_MODEL_PATH
-              value: /models/whisper-large-v3-turbo-int8
+            - name: TRANSCRIPTION_MODEL_ID
+              value: openai/whisper-large-v3-turbo
             - name: TRANSCRIPTION_DEVICE
-              value: GPU
+              value: cuda
+            - name: TRANSCRIPTION_COMPUTE_TYPE
+              value: float16
             - name: TRANSCRIPTION_DEFAULT_LANGUAGE
               value: ru
             # LID (language=auto): модель VoxLingua107 ECAPA качается в HF-кэш на первый старт,
@@ -80,12 +74,13 @@ spec:
               cpu: 250m
               memory: 4Gi
             limits:
-              gpu.intel.com/i915: "1"
+              nvidia.com/gpu: "1"
               memory: 8Gi
+          # Первый старт: скачать whisper-large-v3-turbo (~1.6GB) + CT2-конверсия faster-whisper.
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
-            failureThreshold: 40
+            failureThreshold: 60
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
@@ -95,14 +90,9 @@ spec:
             periodSeconds: 15
             failureThreshold: 4
           volumeMounts:
-            - name: models
-              mountPath: /models
             - name: cache
               mountPath: /cache
       volumes:
-        - name: models
-          persistentVolumeClaim:
-            claimName: inference-models
         - name: cache
           persistentVolumeClaim:
             claimName: inference-cache

@@ -1,8 +1,10 @@
-openvino-genai
-optimum-intel
 transformers
+faster-whisper
+nemo_toolkit[asr]
+onnxruntime
+soundfile
+huggingface_hub
 fastapi
 uvicorn[standard]
 python-multipart
 numpy
-onnx-asr[cpu,hub]

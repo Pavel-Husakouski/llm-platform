@@ -1,4 +1,4 @@
-# Транскрибация Parakeet-TDT-0.6B-v3 (onnx-asr, CPU int8) — запасной сервис к Whisper.
+# Транскрибация Parakeet-TDT-0.6B-v3 (NVIDIA NeMo) на CUDA — запасной сервис к Whisper.
 # OpenAI-совместимый /v1/audio/transcriptions; LiteLLM проксирует его под alias transcribe-parakeet.
 apiVersion: v1
 kind: Service
@@ -23,8 +23,8 @@ metadata:
     app.kubernetes.io/name: transcription-parakeet
 spec:
   replicas: 1
-  # CPU-only, но модель грузится в память при старте: Recreate, чтобы не гонять два инстанса
-  # параллельно (как у whisper на iGPU).
+  # Single-replica + extended resource (GPU): Recreate, чтобы не гонять два инстанса
+  # параллельно (модель + NeMo грузятся в память/VRAM при старте).
   strategy:
     type: Recreate
   selector:
@@ -46,25 +46,27 @@ spec:
           env:
             - name: INFERENCE_ROLE
               value: parakeet
-            # HF-кэш на PVC inference-cache: модель качается один раз, дальше из кэша.
+            - name: PARAKEET_MODEL_ID
+              value: nvidia/parakeet-tdt-0.6b-v3
+            - name: PARAKEET_DEVICE
+              value: cuda
+            # HF-кэш на PVC inference-cache: модель (.nemo ~1.2GB) качается один раз.
             - name: HF_HOME
               value: /cache/hf
-            - name: PARAKEET_QUANTIZATION
-              value: int8
           ports:
             - name: http
               containerPort: 8000
           resources:
             requests:
-              cpu: "2"
+              cpu: "1"
               memory: 4Gi
             limits:
-              cpu: "4"
-              memory: 8Gi
+              nvidia.com/gpu: "1"
+              memory: 12Gi
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
-            # Первый старт качает ~1GB модели в /cache — запас до 5 минут.
+            # Первый старт: качать .nemo (~1.2GB) + импорт NeMo — запас до 5 минут.
             failureThreshold: 60
           readinessProbe:
             httpGet: { path: /health, port: http }

@@ -1,10 +1,7 @@
-"""Qwen3-Embedding-0.6B (OpenVINO int8) — эмбеддинги на CPU.
+"""Qwen3-Embedding-0.6B на NVIDIA CUDA (torch fp16) — эмбеддинги платформы.
 
-Модель OpenVINO/Qwen3-Embedding-0.6B-int8-ov (уже IR, export=False). Декодер-only:
-пулинг по последнему non-pad токену (EOS) + L2-нормировка, как в каноническом
-Qwen3-Embedding. Динамический shape на CPU — длина контекста до 8192.
-
-Endpoint — OpenAI-совместимый /v1/embeddings. Запускается ролью INFERENCE_ROLE=qwen3.
+Декодер-only: пулинг по последнему non-pad токену (EOS) + L2-нормировка, как в каноническом
+Qwen3-Embedding. Динамический shape — длина контекста до 8192. Модель из HF-кэша.
 """
 import os
 import threading
@@ -12,19 +9,17 @@ import time
 from contextlib import asynccontextmanager
 
 import numpy as np
+import torch
 from fastapi import FastAPI, HTTPException
-from optimum.intel import OVModelForFeatureExtraction
 from pydantic import BaseModel
-from transformers import AutoTokenizer
+from transformers import AutoModel, AutoTokenizer
 
-MODEL_ID = os.environ.get("EMBEDDING_MODEL_ID", "OpenVINO/Qwen3-Embedding-0.6B-int8-ov")
-DEVICE = os.environ.get("EMBEDDING_DEVICE", "CPU").lower()
+MODEL_ID = os.environ.get("EMBEDDING_MODEL_ID", "Qwen/Qwen3-Embedding-0.6B")
+DEVICE = os.environ.get("EMBEDDING_DEVICE", "cuda")
 MAX_LEN = int(os.environ.get("EMBEDDING_MAX_LEN", "8192"))
 
-_tokenizer: AutoTokenizer | None = None
-_model: OVModelForFeatureExtraction | None = None
-# Токенизатор и OpenVINO InferRequest не потокобезопасны (иначе 500 "Infer Request is
-# busy" под конкурентностью): сериализуем весь шаг инференса одним локом.
+_tokenizer = None
+_model = None
 _lock = threading.Lock()
 
 
@@ -33,27 +28,19 @@ def load():
     t0 = time.time()
     # padding_side="left" обязателен для Qwen3-Embedding (последний токен = EOS).
     _tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, padding_side="left")
-    _model = OVModelForFeatureExtraction.from_pretrained(MODEL_ID, export=False, device=DEVICE)
+    _model = AutoModel.from_pretrained(MODEL_ID, torch_dtype=torch.float16).to(DEVICE).eval()
     print(f"[qwen3-embeddings] {MODEL_ID} on {DEVICE} ready in {time.time() - t0:.1f}s", flush=True)
 
 
-def last_token_pool(last_hidden_state: np.ndarray, attention_mask: np.ndarray) -> np.ndarray:
-    seq_lens = attention_mask.sum(axis=1) - 1
-    batch = np.arange(last_hidden_state.shape[0])
-    return last_hidden_state[batch, seq_lens]
-
-
+@torch.no_grad()
 def embed_one(text: str) -> np.ndarray:
     enc = _tokenizer([text], padding=True, truncation=True, max_length=MAX_LEN, return_tensors="pt")
-    out = _model(input_ids=enc["input_ids"], attention_mask=enc["attention_mask"])
-    h = out.last_hidden_state
-    if hasattr(h, "cpu"):
-        h = h.cpu().numpy()
-    h = np.asarray(h, dtype=np.float32)
-    mask = enc["attention_mask"].numpy().astype(np.int64)
-    pooled = last_token_pool(h, mask)
-    pooled = pooled / (np.linalg.norm(pooled, axis=-1, keepdims=True) + 1e-9)
-    return pooled[0].astype(np.float32)
+    enc = {k: v.to(DEVICE) for k, v in enc.items()}
+    h = _model(**enc).last_hidden_state  # [1, L, H]
+    seq_lens = enc["attention_mask"].sum(dim=1) - 1  # [1] — индекс последнего non-pad токена
+    pooled = h[0, int(seq_lens[0].item())]  # [H]
+    pooled = torch.nn.functional.normalize(pooled, p=2, dim=-1)
+    return pooled.cpu().numpy().astype(np.float32)
 
 
 class EmbeddingsRequest(BaseModel):
@@ -67,7 +54,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="qwen3-embeddings-int8", lifespan=lifespan)
+app = FastAPI(title="qwen3-embeddings", lifespan=lifespan)
 
 
 @app.get("/health")

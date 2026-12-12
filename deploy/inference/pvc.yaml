@@ -1,19 +1,5 @@
-# Тома инференса на StorageClass platform (переживают переустановку k3s).
-# models — экспортированные OpenVINO IR (e5-base + whisper-large-v3-turbo), cache — HF-кэш и
-# OpenVINO CACHE_DIR (кэш NPU-компиляции, убирает ~30с холодного старта на каждый рестарт).
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: inference-models
-  labels:
-    app.kubernetes.io/name: inference
-spec:
-  storageClassName: platform
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 5Gi
----
+# Том инференса на StorageClass platform (переживает переустановку k3s).
+# cache — HF-кэш моделей (e5-base, whisper-large-v3-turbo + CT2-конверсия, parakeet .nemo, lid).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
