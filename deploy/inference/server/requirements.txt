@@ -1,5 +1,6 @@
 transformers
-faster-whisper
+faster-whisper==1.1.1
+ctranslate2==4.8.5
 nemo_toolkit[asr]
 onnxruntime
 soundfile

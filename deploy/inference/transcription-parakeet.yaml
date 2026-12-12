@@ -66,8 +66,8 @@ spec:
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
-            # Первый старт: качать .nemo (~1.2GB) + импорт NeMo — запас до 5 минут.
-            failureThreshold: 60
+            # Первый старт: качать .nemo (~1.2GB) + импорт NeMo — запас до 10 минут.
+            failureThreshold: 120
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5

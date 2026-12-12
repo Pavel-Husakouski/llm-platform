@@ -15,6 +15,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-pip ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
+# Поды бегут под runAsUser: 1001 (securityContext): UID 1001 обязан быть в /etc/passwd,
+# иначе torch/transformers падают на getpass.getuser() (getpwuid: uid not found 1001).
+RUN useradd -u 1001 -m -s /bin/bash app
+
 # torch/torchaudio строго CUDA-сборки: ставим первыми, чтобы nemo_toolkit/transformers
 # не перетянули CPU-колёса torch. pip НЕ апгрейдим — в образе он Debian-ский (24.0),
 # и `pip install --upgrade pip` падает на RECORD-файле; 24.0 хватает.
