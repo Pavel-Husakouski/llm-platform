@@ -65,9 +65,9 @@ data:
           input_cost_per_token: 0.00000174
           output_cost_per_token: 0.00000348
       # Локальные эмбеддинги под два alias (обе OpenAI-совместимый /v1/embeddings, цены 0):
-      #   embed       — e5-base на CUDA (deploy/inference), 512 токенов, 768 dim
-      #   embed-qwen3 — Qwen3-Embedding-0.6B fp16 на CUDA, 8192 токенов, 1024 dim
-      - model_name: embed
+      #   embed-e5-base — e5-base на CUDA (deploy/inference), 512 токенов, 768 dim
+      #   embed-qwen3   — Qwen3-Embedding-0.6B fp16 на CUDA, 8192 токенов, 1024 dim
+      - model_name: embed-e5-base
         litellm_params:
           model: openai/intfloat/multilingual-e5-base
           api_base: http://embeddings.inference:80/v1

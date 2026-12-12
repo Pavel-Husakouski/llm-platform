@@ -57,7 +57,7 @@ TARGET=kind` удаляет kind-кластер).
 | LiteLLM    | https://litellm.llm.internal     | — (port-forward)                   | admin, `make litellm-password` (master key)   |
 | n8n        | https://n8n.llm.internal         | — (port-forward)                   | owner-аккаунт при первом входе                |
 | Dify       | https://console.dify.llm.internal | — (port-forward)                  | admin при первом входе (см. примечание ниже)  |
-| Embeddings (e5-base) | https://embeddings.llm.internal/health | — (port-forward) | `intfloat/multilingual-e5-base` на CUDA, в LiteLLM alias `embed` |
+| Embeddings (e5-base) | https://embeddings.llm.internal/health | — (port-forward) | `intfloat/multilingual-e5-base` на CUDA, в LiteLLM alias `embed-e5-base` |
 | Embeddings (Qwen3) | https://qwen3.llm.internal/health | — (port-forward) | `Qwen3-Embedding-0.6B` на CUDA, в LiteLLM alias `embed-qwen3` |
 | Transcription (Whisper) | https://transcription.llm.internal/health | — (port-forward) | faster-whisper-large-v3-turbo (CT2) на CUDA, в LiteLLM alias `transcribe` |
 | Transcription (Parakeet) | https://transcription-parakeet.llm.internal/health | — (port-forward) | Parakeet-TDT-0.6B-v3 на CUDA, запасной, в LiteLLM alias `transcribe-parakeet` |
@@ -178,14 +178,14 @@ pgvector есть в каждой базе без `CREATE EXTENSION` (PostSync J
 Список моделей и цены — в `deploy/litellm/litellm.yaml` (`model_list`), ключ провайдера есть
 только у LiteLLM. Тенант обращается к модели по alias: `deepseek-flash` и `fast` — одна модель
 (deepseek-v4-flash, thinking выключен), `smart` — deepseek-v4-pro с thinking и fallback на
-`fast`, `embed` — локальные эмбеддинги (`intfloat/multilingual-e5-base` на CUDA,
+`fast`, `embed-e5-base` — локальные эмбеддинги (`intfloat/multilingual-e5-base` на CUDA,
 `deploy/inference`), `embed-qwen3` — второй эмбеддинг (`Qwen3-Embedding-0.6B` на CUDA,
 `deploy/inference`), `transcribe` — локальная транскрибация (faster-whisper-large-v3-turbo CT2
 на CUDA, `deploy/inference`), `transcribe-parakeet` — запасная (Parakeet-TDT-0.6B-v3 на CUDA).
 Отдельный сервис LID (определение языка, VoxLingua107 ECAPA-TDNN на CPU, `deploy/inference`)
 в LiteLLM не подключён — доступ напрямую по `lid.llm.internal` (`POST /v1/audio/language`).
 Ответы кэшируются в Redis (TTL 1 ч, на запрос кэш отключается флагом `cache_exact_enabled`).
-Тенанту: `make tenant ... MODELS=deepseek-flash,embed` (или `smart,fast,embed,embed-qwen3,transcribe`);
+Тенанту: `make tenant ... MODELS=deepseek-flash,embed-e5-base` (или `smart,fast,embed-e5-base,embed-qwen3,transcribe`);
 virtual key для приложений вне кластера — `make tenant-key NAME=<name>`.
 
 ## Проверки

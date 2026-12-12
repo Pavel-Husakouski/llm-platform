@@ -235,7 +235,7 @@ status:
 	@echo "Prometheus: $(PROMETHEUS_URL)"
 	@echo "Langfuse:   $(LANGFUSE_URL) (admin@llm-platform.local, make langfuse-password)"
 	@echo "LiteLLM:    $(LITELLM_URL)/ui (SSO Keycloak, master key: make litellm-password)"
-	@echo "Embeddings: $(EMBEDDINGS_URL)/health (alias embed в LiteLLM)"
+	@echo "Embeddings: $(EMBEDDINGS_URL)/health (alias embed-e5-base в LiteLLM)"
 	@echo "Grafana:    $(GRAFANA_URL) (SSO Keycloak, fallback admin: make grafana-password)"
 	@echo "n8n:        $(N8N_URL) (owner-аккаунт при первом входе; SSO — Enterprise)"
 	@echo "Dify:       $(DIFY_URL) (admin при первом входе; SSO — Enterprise)"
