@@ -133,13 +133,18 @@ apply llm langfuse-api \
 
 # Streaming ASR: общий токен и карта consumerId для квот. Значение не печатается; токен
 # сохраняется в бэкапе секретов и копируется потребителю через scripts/tenant-asr.sh.
+# admin-token — платформенный consumer для тестов/бенчмарков (второй слот лимита 2).
 if exists inference platform-asr; then
   asr_token=$(get inference platform-asr token)
+  admin_token=$(field inference platform-asr admin-token 2>/dev/null || true)
 else
   asr_token=$(rand 32)
+  admin_token=""
 fi
+admin_token=${admin_token:-$(rand 32)}
 apply inference platform-asr \
   "token=$asr_token" \
-  "STREAMING_CONSUMERS={\"$asr_token\":\"voice-demo\"}"
+  "admin-token=$admin_token" \
+  "STREAMING_CONSUMERS={\"$asr_token\":\"voice-demo\",\"$admin_token\":\"platform\"}"
 
 backup_secrets
