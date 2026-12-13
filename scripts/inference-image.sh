@@ -29,7 +29,7 @@ tar -C "$ROOT/deploy/inference/server" -czf - . | ssh "$SSH" "
   docker build -t llm-inference:$TAG -t llm-inference:latest \$d
 "
 
-# Импорт в k3s (sudo требует TTY).
-ssh -t "$SSH" "docker save llm-inference:$TAG | sudo k3s ctr images import -"
+# Импорт в k3s (sudo требует TTY): versioned tag и latest как алиас.
+ssh -t "$SSH" "docker save llm-inference:$TAG llm-inference:latest | sudo k3s ctr images import -"
 ssh -t "$SSH" "docker image inspect llm-inference:prev >/dev/null 2>&1 && docker save llm-inference:prev | sudo k3s ctr images import - || true"
 ssh -t "$SSH" "sudo k3s ctr images ls | grep llm-inference"
