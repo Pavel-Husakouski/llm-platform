@@ -190,6 +190,7 @@ Streaming ASR (Nemotron-3.5-ASR-Streaming-0.6B на CUDA через transformers
 1 на потребителя. Токен и карта consumerId лежат в Secret `inference/platform-asr`; потребителю
 (например, voice-demo) он копируется `scripts/tenant-asr.sh <name> [namespace]` в Secret
 `platform-asr` с ключами `ASR_TOKEN` и `ASR_URL` (значение токена не печатается).
+Контракт для потребителей — `STREAMING-ASR-CONTRACT.md`.
 Ответы кэшируются в Redis (TTL 1 ч, на запрос кэш отключается флагом `cache_exact_enabled`).
 Тенанту: `make tenant ... MODELS=deepseek-flash,embed-e5-base` (или `smart,fast,embed-e5-base,embed-qwen3,transcribe`);
 virtual key для приложений вне кластера — `make tenant-key NAME=<name>`.
