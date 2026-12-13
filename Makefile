@@ -90,7 +90,7 @@ endif
 KUBECTL := kubectl --context $(CONTEXT)
 HELM    := helm --kube-context $(CONTEXT)
 
-.PHONY: up down cluster secret edge-tls argocd root wait status stop start tenant tenant-key tenant-delete llm-budget tools keycloak \
+.PHONY: up down cluster secret edge-tls argocd root wait status stop start models-down models-up tenant tenant-key tenant-delete llm-budget tools keycloak \
   argocd-password langfuse-password litellm-password clickhouse-password postgres-password grafana-password keycloak-password keycloak-admin-password \
   grafana-token k3s-install k3s-storage k3s-uninstall kubeconfig
 
@@ -253,6 +253,16 @@ stop:
 start:
 	@test -n "$(tenant)" || { echo "укажите tenant=<имя проекта>" >&2; exit 1; }
 	@KUBECTL="$(KUBECTL)" scripts/project-ctl.sh start '$(tenant)'
+
+# Погасить все модели (namespace inference) и освободить GPU под внешний процесс (Strata в
+# Docker). Без Git: выключает auto-sync Application inference и гасит ворклоады в 0. PVC и
+# кэш моделей не трогаются. Пока модели стоят, alias'ы LiteLLM отвечают ошибкой.
+models-down:
+	@KUBECTL="$(KUBECTL)" scripts/models-ctl.sh down
+
+# Поднять модели обратно: Argo CD применяет реплики из Git. Холодный старт — минуты (parakeet до ~20).
+models-up:
+	@KUBECTL="$(KUBECTL)" scripts/models-ctl.sh up
 
 # Bootstrap SSO: realm, клиенты argocd/grafana/litellm/langfuse, группы и пользователь pauel в Keycloak.
 # Идемпотентно; client secret Argo CD кладёт в argocd-secret. Запускается make up после wait.
