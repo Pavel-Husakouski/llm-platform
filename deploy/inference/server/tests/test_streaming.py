@@ -224,6 +224,25 @@ class SessionTests(unittest.TestCase):
         finals = [event for event in events if event["type"] == "final"]
         self.assertEqual(len(finals), 1)
 
+    def test_new_speech_finalizes_pending_final(self):
+        script = [
+            [SpeechStart(0)],
+            [SpeechEnd(4800)],
+            [SpeechStart(8000)],  # приходит раньше finalize_delay
+            [], [], [], [],
+        ]
+        session, _ = self.make_session(script)
+        events: list[dict] = []
+        for index in range(len(script)):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 40))
+        finals = [event for event in events if event["type"] == "final"]
+        starts = [event for event in events if event["type"] == "speech.start"]
+        self.assertEqual(len(finals), 1)
+        self.assertEqual(finals[0]["utteranceId"], 1)
+        self.assertEqual(starts[0]["utteranceId"], 1)
+        self.assertEqual(starts[1]["utteranceId"], 2)
+        self.assertLess(events.index(finals[0]), events.index(starts[1]))
+
     def test_reset_bumps_gen(self):
         session, engine = self.make_session([[SpeechStart(0)]])
         session.on_audio([0.0] * 1600, now_ms=0)

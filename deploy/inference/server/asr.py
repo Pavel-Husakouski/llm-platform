@@ -330,6 +330,10 @@ class SessionStateMachine:
         self.engine.feed(samples)
         for event in self.vad.feed(samples):
             if isinstance(event, SpeechStart):
+                # Если предыдущая фраза ещё ждёт finalize, новый speech.start не должен
+                # съедать её final: сначала отдаём final, потом начинаем новую фразу.
+                if self.pending_final is not None:
+                    events.extend(self._finalize())
                 self.in_speech = True
                 self.utterance_id += 1
                 self.token_start = len(self.engine.ids)
