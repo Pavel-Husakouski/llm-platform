@@ -1,9 +1,10 @@
-# Serving-образ инференса на NVIDIA CUDA. Один образ, пять ролей (INFERENCE_ROLE):
+# Serving-образ инференса на NVIDIA CUDA. Один образ, шесть ролей (INFERENCE_ROLE):
 #   embeddings     -> e5-base (torch CUDA)
 #   qwen3          -> Qwen3-Embedding-0.6B (torch CUDA)
 #   transcription  -> Whisper-large-v3-turbo (faster-whisper/CTranslate2 CUDA)
 #   parakeet       -> Parakeet-TDT-0.6B-v3 (NeMo CUDA)
 #   lid            -> VoxLingua107 ECAPA-TDNN (onnxruntime CPU — вспомогательный, GPU не нужен)
+#   streaming      -> Nemotron-3.5-ASR-Streaming (transformers CUDA) + Silero VAD (CPU)
 # База nvidia/cuda несёт CUDA runtime + cuBLAS/cuDNN; torch ставим CUDA-сборкой (cu128).
 FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
 
@@ -27,7 +28,7 @@ RUN python3 -m pip install torch torchaudio --index-url https://download.pytorch
 COPY requirements.txt /opt/requirements.txt
 RUN python3 -m pip install -r /opt/requirements.txt
 
-COPY main.py embeddings.py transcription.py audio.py qwen3_embeddings.py parakeet.py lid_model.py lid.py /app/
+COPY main.py embeddings.py transcription.py audio.py qwen3_embeddings.py parakeet.py lid_model.py lid.py asr.py vad.py streaming.py /app/
 
 WORKDIR /app
 EXPOSE 8000

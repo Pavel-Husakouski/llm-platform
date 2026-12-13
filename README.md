@@ -62,6 +62,7 @@ TARGET=kind` удаляет kind-кластер).
 | Transcription (Whisper) | https://transcription.llm.internal/health | — (port-forward) | faster-whisper-large-v3-turbo (CT2) на CUDA, в LiteLLM alias `transcribe` |
 | Transcription (Parakeet) | https://transcription-parakeet.llm.internal/health | — (port-forward) | Parakeet-TDT-0.6B-v3 на CUDA, запасной, в LiteLLM alias `transcribe-parakeet` |
 | LID (VoxLingua107) | https://lid-voxlingua107.llm.internal/health | — (port-forward) | VoxLingua107 ECAPA-TDNN на CPU, `POST /v1/audio/language` |
+| Streaming ASR | wss://asr-stream.llm.internal/v1/stream | — (port-forward) | Nemotron-3.5-ASR-Streaming-0.6B на CUDA (transformers fp16) + Silero VAD; 2 сессии / 1 на потребителя, токен в Secret `inference/platform-asr` |
 | ClickHouse | https://clickhouse.llm.internal/play, native clickhouse.llm.internal:9000 | — (port-forward) | clickhouse, `make clickhouse-password` |
 | Postgres   | postgres.llm.internal:5432 (LAN), postgres.platform:5432 (в кластере) | — (port-forward) | роль `<name>`, пароль в `platform-postgres`   |
 
@@ -184,9 +185,25 @@ pgvector есть в каждой базе без `CREATE EXTENSION` (PostSync J
 на CUDA, `deploy/inference`), `transcribe-parakeet` — запасная (Parakeet-TDT-0.6B-v3 на CUDA).
 Отдельный сервис LID (определение языка, VoxLingua107 ECAPA-TDNN на CPU, `deploy/inference`)
 в LiteLLM не подключён — доступ напрямую по `lid-voxlingua107.llm.internal` (`POST /v1/audio/language`).
+Streaming ASR (Nemotron-3.5-ASR-Streaming-0.6B на CUDA через transformers fp16 + Silero VAD,
+`deploy/inference`) — WebSocket `wss://asr-stream.llm.internal/v1/stream`; лимиты 2 глобально /
+1 на потребителя. Токен и карта consumerId лежат в Secret `inference/platform-asr`; потребителю
+(например, voice-demo) он копируется `scripts/tenant-asr.sh <name> [namespace]` в Secret
+`platform-asr` с ключами `ASR_TOKEN` и `ASR_URL` (значение токена не печатается).
 Ответы кэшируются в Redis (TTL 1 ч, на запрос кэш отключается флагом `cache_exact_enabled`).
 Тенанту: `make tenant ... MODELS=deepseek-flash,embed-e5-base` (или `smart,fast,embed-e5-base,embed-qwen3,transcribe`);
 virtual key для приложений вне кластера — `make tenant-key NAME=<name>`.
+
+### Стоп/старт моделей
+
+GPU на хосте одна, и её иногда нужно целиком отдать внешнему процессу (Strata в Docker):
+`make models-down` выключает auto-sync Application `inference` в Argo CD и гасит все
+ворклоады namespace `inference` в 0, освобождая GPU; `make models-up` возвращает auto-sync,
+и Argo CD поднимает реплики из Git. PVC с кэшем моделей не трогаются. Пока модели стоят,
+их alias'ы в LiteLLM отвечают ошибкой, а `inference` в Argo CD показывает OutOfSync — это
+ожидаемо. Старт идёт из кэша PVC, полностью холодный parakeet грузится до ~20 минут.
+`make models-down` гасит и streaming-asr. В P3 Parakeet переведён в `replicas: 0` (манифест
+сохранён), чтобы освободить GPU-срез под streaming; вернуть — изменить replicas обратно.
 
 ## Проверки
 

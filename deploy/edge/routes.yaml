@@ -319,3 +319,21 @@ spec:
         - name: dify-gateway-svc
           namespace: dify
           port: 80
+
+---
+# --- Streaming ASR (Nemotron + Silero, deploy/inference) ---
+# WebSocket проксируется Traefik нативно; таймаутов на чтение нет.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: streaming-asr
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`asr-stream.llm.internal`)'
+      services:
+        - name: streaming-asr
+          namespace: inference
+          port: 80

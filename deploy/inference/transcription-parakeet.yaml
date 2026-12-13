@@ -22,7 +22,9 @@ metadata:
   labels:
     app.kubernetes.io/name: transcription-parakeet
 spec:
-  replicas: 1
+  # P3: Parakeet — запасной batch-сервис; на время streaming освобождает GPU-срез.
+  # Манифест сохраняется: вернуть replicas: 1 при необходимости.
+  replicas: 0
   # Single-replica + extended resource (GPU): Recreate, чтобы не гонять два инстанса
   # параллельно (модель + NeMo грузятся в память/VRAM при старте).
   strategy:

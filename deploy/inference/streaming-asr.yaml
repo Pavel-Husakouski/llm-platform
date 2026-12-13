@@ -1,0 +1,123 @@
+# Streaming ASR (Nemotron-3.5-ASR-Streaming + Silero VAD).
+#
+# Образ версионируется и собирается scripts/inference-image.sh (TAG=<tag>); latest —
+# алиас, prev сохраняется для отката. Внутри пода — пул из 2 процессов-воркеров, каждый
+# обслуживает один стрим; лимиты 2 глобально / 1 на потребителя.
+apiVersion: v1
+kind: Service
+metadata:
+  name: streaming-asr
+  namespace: inference
+  labels:
+    app.kubernetes.io/name: streaming-asr
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: streaming-asr
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: streaming-asr
+  namespace: inference
+  labels:
+    app.kubernetes.io/name: streaming-asr
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: streaming-asr
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: streaming-asr
+    spec:
+      runtimeClassName: nvidia
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: streaming-asr
+          image: llm-inference:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: INFERENCE_ROLE
+              value: streaming
+            - name: STREAMING_MODEL
+              value: nvidia/nemotron-3.5-asr-streaming-0.6b
+            - name: STREAMING_DTYPE
+              value: fp16
+            - name: STREAMING_LOOKAHEAD
+              value: "6"
+            - name: STREAMING_WORKERS
+              value: "2"
+            - name: STREAMING_MAX_SESSIONS
+              value: "2"
+            - name: STREAMING_MAX_SESSIONS_PER_CONSUMER
+              value: "1"
+            - name: STREAMING_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-asr
+                  key: token
+                  optional: true
+            - name: STREAMING_CONSUMERS
+              valueFrom:
+                secretKeyRef:
+                  name: platform-asr
+                  key: STREAMING_CONSUMERS
+                  optional: true
+            - name: VAD_THRESHOLD
+              value: "0.5"
+            - name: VAD_MIN_SPEECH_MS
+              value: "150"
+            - name: VAD_MIN_SILENCE_MS
+              value: "500"
+            - name: VAD_SPEECH_PAD_MS
+              value: "100"
+            - name: VAD_PRE_ROLL_MS
+              value: "500"
+            - name: HF_HOME
+              value: /cache/hf
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              nvidia.com/gpu: "1"
+            limits:
+              memory: 10Gi
+              nvidia.com/gpu: "1"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 240
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+            failureThreshold: 4
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: inference-cache

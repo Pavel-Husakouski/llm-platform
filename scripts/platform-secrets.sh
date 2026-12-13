@@ -10,7 +10,7 @@ source "$(dirname "$0")/lib.sh"
 # После переустановки k3s: секреты из бэкапа на хосте, данные в томах зашифрованы и закрыты ими.
 restore_secrets
 
-for ns in llm langfuse monitoring platform keycloak n8n dify; do namespace "$ns"; done
+for ns in llm langfuse monitoring platform keycloak n8n dify inference; do namespace "$ns"; done
 
 if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
   apply llm deepseek "DEEPSEEK_API_KEY=$DEEPSEEK_API_KEY"
@@ -130,5 +130,16 @@ apply langfuse langfuse-sso \
 apply llm langfuse-api \
   "LANGFUSE_PUBLIC_KEY=$(get langfuse langfuse-init LANGFUSE_INIT_PROJECT_PUBLIC_KEY)" \
   "LANGFUSE_SECRET_KEY=$(get langfuse langfuse-init LANGFUSE_INIT_PROJECT_SECRET_KEY)"
+
+# Streaming ASR: общий токен и карта consumerId для квот. Значение не печатается; токен
+# сохраняется в бэкапе секретов и копируется потребителю через scripts/tenant-asr.sh.
+if exists inference platform-asr; then
+  asr_token=$(get inference platform-asr token)
+else
+  asr_token=$(rand 32)
+fi
+apply inference platform-asr \
+  "token=$asr_token" \
+  "STREAMING_CONSUMERS={\"$asr_token\":\"voice-demo\"}"
 
 backup_secrets
