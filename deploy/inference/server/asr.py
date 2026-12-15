@@ -5,16 +5,21 @@
 чанков (cache-aware streaming). Текст декодируется по всему префиксу token ids:
 per-token `TextIteratorStreamer` теряет пробелы.
 
+Границы фраз задаются не моментом выдачи токена, а его аудио-временем: RNNT
+отдаёт токены с задержкой lookahead, поэтому срез `len(ids)` на `speech.start`
+ловит хвост предыдущей фразы. Для каждого токена берём сумму шагов `advance`
+из `_step_durations` модели (encoder frame index) и переводим в сэмплы.
+
 Чистая логика сессии (`SessionStateMachine`) не зависит от torch и тестируется
 с фейковым движком.
 """
 from __future__ import annotations
 
+import logging
 import queue
 import re
 import threading
 import time
-import logging
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
@@ -47,9 +52,15 @@ class StreamingAsrEngine(Protocol):
     def text(self) -> str: ...
     @property
     def language(self) -> str | None: ...
+    @property
+    def processed_samples(self) -> int: ...
+    def token_timeline(self) -> list[int | None] | None: ...
+    def decode_indices(self, indices: Sequence[int], skip_special_tokens: bool = True) -> str: ...
+    def languages_in(self, indices: Sequence[int]) -> str | None: ...
     def start(self, language: str) -> None: ...
     def feed(self, samples: Sequence[float]) -> None: ...
     def decode_from(self, token_index: int) -> str: ...
+    def pad_flush(self) -> int: ...
     def close(self) -> None: ...
     def reset(self, language: str | None = None) -> None: ...
 
@@ -57,11 +68,12 @@ class StreamingAsrEngine(Protocol):
 class _PrefixDecoderBase:
     """Декодирует весь префикс token ids, а не отдельные токены."""
 
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, on_end=None):
         self.tokenizer = tokenizer
         self.ids: list[int] = []
         self._text = ""
         self._lock = threading.Lock()
+        self._on_end = on_end
 
     def put(self, value) -> None:
         if hasattr(value, "reshape"):
@@ -73,7 +85,8 @@ class _PrefixDecoderBase:
             self._text = self.tokenizer.decode(self.ids, skip_special_tokens=True)
 
     def end(self) -> None:
-        pass
+        if self._on_end is not None:
+            self._on_end()
 
     @property
     def text(self) -> str:
@@ -101,6 +114,30 @@ except ImportError:  # локальные unit-тесты без transformers
     _HAS_TRANSFORMERS = False
 
 
+class _GenerateSession:
+    """Изолированное состояние одного запуска model.generate.
+
+    Старый поток generate после reset/close не должен видеть очередь,
+    буфер или декодер новой сессии — все они живут здесь, а не на движке.
+    """
+
+    def __init__(self, tokenizer):
+        self.in_q: queue.Queue = queue.Queue()
+        self.stop = threading.Event()
+        self.buf: list[float] = []
+        self.eof = False
+        self.padded = False
+        self.error: BaseException | None = None
+        self.done = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.durations: list[int] | None = None
+        self.fed_samples = 0
+        self.decoder = PrefixDecoder(tokenizer)
+
+    def snapshot_ids(self) -> list[int]:
+        return self.decoder.snapshot_ids()
+
+
 class TransformersAsrEngine:
     """Один экземпляр на процесс-воркер; один активный стрим за раз."""
 
@@ -120,15 +157,10 @@ class TransformersAsrEngine:
         self._processor = None
         self._model = None
         self._torch = None
-        self._decoder: PrefixDecoder | None = None
-        self._in_q: queue.Queue = queue.Queue()
-        self._done = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._error: BaseException | None = None
+        self._session: _GenerateSession | None = None
         self._language = "auto"
-        self._buf: list[float] = []
-        self._eof = False
-        self._padded = False
+        self._samples_per_frame = 1280  # 8 (subsampling) * 160 (10 ms @ 16 kHz)
+        self._chunk_samples = 9360  # num_samples_per_audio_chunk (lookahead=6)
 
     # -- загрузка ---------------------------------------------------------
     def _load(self) -> None:
@@ -145,10 +177,35 @@ class TransformersAsrEngine:
             .to(self.device)
             .eval()
         )
+        try:
+            hop = int(self._processor.feature_extractor.hop_length)
+            subs = int(self._model.config.encoder_config.subsampling_factor)
+            self._samples_per_frame = hop * subs
+        except Exception:
+            pass
+        try:
+            self._chunk_samples = int(self._processor.num_samples_per_audio_chunk)
+        except Exception:
+            pass
 
     @property
     def lookahead_ms(self) -> int:
         return int(self._processor.streaming_latency_ms) if self._processor else 0
+
+    @property
+    def samples_per_frame(self) -> int:
+        return self._samples_per_frame
+
+    @property
+    def frame_tolerance_samples(self) -> int:
+        # VAD start может прийти на несколько мс позже реального начала слова;
+        # допуск в один encoder frame не даёт слову уехать в предыдущую фразу.
+        return self._samples_per_frame
+
+    @property
+    def flush_padding_samples(self) -> int:
+        # Добить незавершённый чанк + дать модели lookahead, чтобы отдать хвост фразы.
+        return 2 * self._chunk_samples + self.lookahead * self._samples_per_frame
 
     def load(self) -> None:
         """Загрузить модель заранее (воркер делает это на старте)."""
@@ -163,31 +220,78 @@ class TransformersAsrEngine:
         return int(allocated) if isinstance(allocated, int) else int(allocated.item())
 
     # -- сессия -----------------------------------------------------------
+    def _snapshot_durations(self, session: _GenerateSession) -> None:
+        model = self._model
+        if model is None:
+            return
+        durs = getattr(model, "_step_durations", None)
+        if durs is None:
+            return
+        try:
+            session.durations = [
+                int(item.reshape(-1).tolist()[0]) if hasattr(item, "reshape") else int(item)
+                for item in list(durs)
+            ]
+        except Exception:
+            pass
+
+    def _read_durations(self, session: _GenerateSession | None) -> list[int] | None:
+        if session is None:
+            return None
+        self._snapshot_durations(session)
+        return session.durations
+
     def start(self, language: str) -> None:
         if self._model is None:
             self._load()
+        if self._session is not None:
+            # Закрываем старую сессию до старта новой.
+            try:
+                self.close()
+            except RuntimeError:
+                pass
         self._language = normalize_language(language)
-        self._in_q = queue.Queue()
-        self._done = threading.Event()
-        self._error = None
-        self._buf = []
-        self._eof = False
-        self._padded = False
-        self._decoder = PrefixDecoder(self._processor.tokenizer)  # type: ignore[arg-type]
-        self._thread = threading.Thread(target=self._run, name="asr-generate", daemon=True)
-        self._thread.start()
+        session = _GenerateSession(self._processor.tokenizer)  # type: ignore[union-attr]
+        session.decoder = PrefixDecoder(
+            self._processor.tokenizer,  # type: ignore[union-attr]
+            on_end=lambda s=session: self._snapshot_durations(s),
+        )
+        self._session = session
+        session.thread = threading.Thread(
+            target=self._run, args=(session, self._language),
+            name="asr-generate", daemon=True,
+        )
+        session.thread.start()
 
     def feed(self, samples: Sequence[float]) -> None:
-        if samples:
-            self._in_q.put(list(samples))
+        session = self._session
+        if session is not None and samples:
+            session.in_q.put(list(samples))
+            session.fed_samples += len(samples)
+
+    def pad_flush(self) -> int:
+        session = self._session
+        if session is None:
+            return 0
+        pad = self.flush_padding_samples
+        if pad <= 0:
+            return 0
+        session.in_q.put([0.0] * pad)
+        session.fed_samples += pad
+        return pad
 
     def close(self) -> None:
-        self._in_q.put(None)
-        if self._thread is not None:
-            self._thread.join(timeout=10)
-            self._thread = None
-        if self._error is not None:
-            error, self._error = self._error, None
+        session, self._session = self._session, None
+        if session is None:
+            return
+        session.stop.set()
+        session.in_q.put(None)
+        if session.thread is not None:
+            session.thread.join(timeout=10)
+        self._snapshot_durations(session)
+        error = session.error
+        session.error = None
+        if error is not None:
             raise RuntimeError(f"ASR generation failed: {error}") from error
 
     def reset(self, language: str | None = None) -> None:
@@ -195,35 +299,46 @@ class TransformersAsrEngine:
         self.close()
         self.start(language)
 
+    def ensure_healthy(self) -> None:
+        session = self._session
+        if session is None:
+            return
+        if session.error is not None:
+            raise RuntimeError(f"ASR generation failed: {session.error}")
+        if session.thread is not None and not session.thread.is_alive() and not session.stop.is_set():
+            raise RuntimeError("ASR generation stopped unexpectedly")
+
     # -- чтение чанков ----------------------------------------------------
-    def _read_chunk(self, first: bool):
+    def _read_chunk(self, session: _GenerateSession, first: bool):
         assert self._processor is not None
         need = (
             self._processor.num_samples_first_audio_chunk
             if first
             else self._processor.num_samples_per_audio_chunk
         )
-        while len(self._buf) < need:
-            if self._eof:
-                if not self._buf or self._padded:
+        while len(session.buf) < need:
+            if session.stop.is_set():
+                return None
+            if session.eof:
+                if not session.buf or session.padded:
                     return None
-                self._buf.extend([0.0] * (need - len(self._buf)))
-                self._padded = True
+                session.buf.extend([0.0] * (need - len(session.buf)))
+                session.padded = True
                 break
-            item = self._in_q.get()
+            item = session.in_q.get()
             if item is None:
-                self._eof = True
+                session.eof = True
                 continue
-            self._buf.extend(item)
-        chunk, self._buf = self._buf[:need], self._buf[need:]
+            session.buf.extend(item)
+        chunk, session.buf = session.buf[:need], session.buf[need:]
         return chunk
 
-    def _run(self) -> None:
+    def _run(self, session: _GenerateSession, language: str) -> None:
         try:
             import numpy as np
 
             assert self._processor is not None and self._model is not None
-            first_chunk = self._read_chunk(first=True)
+            first_chunk = self._read_chunk(session, first=True)
             if first_chunk is None:
                 return
             first_chunk = np.asarray(first_chunk, dtype=np.float32)
@@ -232,7 +347,7 @@ class TransformersAsrEngine:
                 sampling_rate=SAMPLE_RATE,
                 is_streaming=True,
                 is_first_audio_chunk=True,
-                language=self._language,
+                language=language,
                 return_tensors="pt",
             ).to(self._model.device, dtype=self._model.dtype)
 
@@ -241,7 +356,7 @@ class TransformersAsrEngine:
                     :, : self._processor.num_mel_frames_first_audio_chunk, :
                 ]
                 while True:
-                    chunk = self._read_chunk(first=False)
+                    chunk = self._read_chunk(session, first=False)
                     if chunk is None:
                         break
                     chunk = np.asarray(chunk, dtype=np.float32)
@@ -250,7 +365,7 @@ class TransformersAsrEngine:
                         sampling_rate=SAMPLE_RATE,
                         is_streaming=True,
                         is_first_audio_chunk=False,
-                        language=self._language,
+                        language=language,
                         return_tensors="pt",
                     ).to(self._model.device, dtype=self._model.dtype)
                     yield inputs.input_features
@@ -258,38 +373,105 @@ class TransformersAsrEngine:
             kwargs = {
                 **first_inputs,
                 "input_features": input_features_generator(),
-                "streamer": self._decoder,
+                "streamer": session.decoder,
             }
             self._model.generate(**kwargs)
-        except BaseException as exc:  # noqa: BLE001 - пробрасываем в close()
-            self._error = exc
+        except BaseException as exc:  # noqa: BLE001 - пробрасываем через ensure_healthy/close
+            session.error = exc
         finally:
-            self._done.set()
+            self._snapshot_durations(session)
+            session.done.set()
 
     # -- чтение результата ------------------------------------------------
     @property
     def ids(self) -> list[int]:
-        return self._decoder.snapshot_ids() if self._decoder else []
+        session = self._session
+        return session.snapshot_ids() if session else []
 
     @property
     def text(self) -> str:
-        return self._decoder.text if self._decoder else ""
+        session = self._session
+        return session.decoder.text if session else ""
 
     def decode_from(self, token_index: int) -> str:
-        if self._decoder is None or self._processor is None:
+        if self._processor is None:
             return ""
-        ids = self._decoder.snapshot_ids()[token_index:]
+        ids = self.ids[token_index:]
         return self._processor.tokenizer.decode(ids, skip_special_tokens=True).strip()
+
+    def decode_indices(
+        self, indices: Sequence[int], skip_special_tokens: bool = True,
+    ) -> str:
+        if self._processor is None:
+            return ""
+        ids = self.ids
+        token_ids = [ids[i] for i in indices if 0 <= i < len(ids)]
+        if not token_ids:
+            return ""
+        return self._processor.tokenizer.decode(
+            token_ids, skip_special_tokens=skip_special_tokens
+        ).strip()
+
+    def languages_in(self, indices: Sequence[int]) -> str | None:
+        if self._processor is None:
+            return None
+        ids = self.ids
+        token_ids = [ids[i] for i in indices if 0 <= i < len(ids)]
+        if not token_ids:
+            return None
+        full = self._processor.tokenizer.decode(token_ids, skip_special_tokens=False)
+        tags = _LANG_TAG.findall(full)
+        return tags[-1] if tags else None
 
     @property
     def language(self) -> str | None:
-        if self._decoder is None or self._processor is None:
+        if self._processor is None:
             return None
         full = self._processor.tokenizer.decode(
-            self._decoder.snapshot_ids(), skip_special_tokens=False
+            self.ids, skip_special_tokens=False
         )
         match = _LANG_TAG.search(full)
         return match.group(1) if match else None
+
+    @property
+    def processed_samples(self) -> int:
+        """Сколько сэмплов аудио движок уже прошёл декодером (оценка по кадрам)."""
+        session = self._session
+        if session is None:
+            return 0
+        durs = self._read_durations(session)
+        if not durs:
+            return 0
+        frames = sum(durs)
+        return max(0, (frames - self.lookahead) * self._samples_per_frame)
+
+    def token_timeline(self) -> list[int | None] | None:
+        """Для каждого token id — позиция в engine-аудио (в сэмплах) или None.
+
+        Модель отдаёт токены с задержкой; `_step_durations` хранит advance
+        (в encoder frames) на каждый сгенерированный токен. Кадр до токена i
+        (i — индекс в ids, ids[0] — стартовый токен) равен сумме advance до
+        собственного шага токена.
+        """
+        session = self._session
+        if session is None or self._processor is None:
+            return None
+        ids = session.snapshot_ids()
+        if not ids:
+            return []
+        durs = self._read_durations(session)
+        if durs is None:
+            return None
+        timeline: list[int | None] = [None] * len(ids)
+        timeline[0] = 0
+        prefix = 0
+        for i in range(1, len(ids)):
+            if i - 1 >= len(durs):
+                break
+            sample = (prefix - self.lookahead) * self._samples_per_frame
+            timeline[i] = max(0, sample)
+            prefix += durs[i - 1]
+        return timeline
 
 
 @dataclass
@@ -298,13 +480,28 @@ class SessionConfig:
     finalize_delay_ms: int = 350
     partial_interval_ms: int = 100
     min_utterance_ms: int = 250
+    # Сколько ждать, чтобы движок догнал конец фразы при обычном finalize
+    engine_wait_ms: int = 1500
+    # Таймаут ожидания догнанного аудио при flush
+    flush_timeout_ms: int = 3000
+
+
+@dataclass
+class _Utterance:
+    id: int
+    start_session: int
+    start_engine: int
+    end_session: int | None = None
+    end_engine: int | None = None
+    forced: bool = False
+    pending_at_ms: int | None = None
 
 
 class SessionStateMachine:
-    """События `ready/speech.start/partial/final` поверх VAD + engine.
+    """События `ready/speech.start/partial/final/speech.end` поверх VAD + engine.
 
     В continuous-режиме движок не сбрасывается между фразами: границы фраз
-    задаёт VAD, а текст фразы — срез token ids от `token_start`.
+    задаёт VAD, а текст фразы — токены, чьё аудио-время попало в окно фразы.
     """
 
     def __init__(self, engine: StreamingAsrEngine, vad: EndpointingVad,
@@ -314,30 +511,103 @@ class SessionStateMachine:
         self.gen = gen
         self.cfg = config or SessionConfig()
         self.utterance_id = 0
-        self.token_start = 0
-        self.utterance_start_sample = 0
-        self.utterance_end_sample = 0
         self.in_speech = False
-        self.pending_final: tuple[int, int, bool] | None = None  # (at_ms, end_sample, forced)
+        self.current: _Utterance | None = None
+        self.pending_final: _Utterance | None = None
+        # Фразы, чей final ждёт, пока движок догонит их аудио по времени,
+        # но уже пришёл speech.start следующей фразы (upper — её начало).
+        self.deferred: list[tuple[_Utterance, int | None]] = []
         self.last_partial_at = 0
         self.last_partial_text = ""
         self.stream_samples = 0
+        self.pad_samples = 0  # сэмплы нулей, добавленные в движок на flush
         self.finalized_id = 0
+
+    # -- срезы токенов ----------------------------------------------------
+    def _tolerance(self) -> int:
+        return int(getattr(self.engine, "frame_tolerance_samples", 0) or 0)
+
+    def _indices_for(self, ut: _Utterance, upper_engine: int | None = None) -> list[int]:
+        getter = getattr(self.engine, "token_timeline", None)
+        timeline = getter() if callable(getter) else None
+        if not timeline:
+            return []
+        tol = self._tolerance()
+        lo = max(0, ut.start_engine - tol)
+        hi = None if upper_engine is None else max(0, upper_engine - tol)
+        indices: list[int] = []
+        for index, t in enumerate(timeline):
+            if t is None:
+                continue
+            if t < lo:
+                continue
+            if hi is not None and t >= hi:
+                break
+            indices.append(index)
+        return indices
+
+    def _decode(self, indices: Sequence[int]) -> str:
+        if not indices:
+            return ""
+        decoder = getattr(self.engine, "decode_indices", None)
+        if callable(decoder):
+            return decoder(indices)
+        if hasattr(self.engine, "decode_from"):
+            return self.engine.decode_from(indices[0]).strip()
+        return ""
+
+    def _language_for(self, indices: Sequence[int]) -> str | None:
+        if not indices:
+            return None
+        getter = getattr(self.engine, "languages_in", None)
+        if callable(getter):
+            return getter(indices)
+        return getattr(self.engine, "language", None)
+
+    def _caught_up(self, ut: _Utterance, upper_engine: int | None = None) -> bool:
+        processed = getattr(self.engine, "processed_samples", None)
+        if not isinstance(processed, int):
+            return True
+        if upper_engine is not None:
+            target = max(0, upper_engine - self._tolerance())
+        else:
+            target = ut.end_engine
+        if target is None:
+            return True
+        return processed >= target
+
+    def _emit_deferred(self, events: list[dict], now_ms: int) -> None:
+        while self.deferred:
+            ut, upper = self.deferred[0]
+            at_ms = ut.pending_at_ms if ut.pending_at_ms is not None else now_ms
+            overdue = now_ms - at_ms >= self.cfg.finalize_delay_ms + self.cfg.engine_wait_ms
+            if self._caught_up(ut, upper) or overdue:
+                self.deferred.pop(0)
+                events.extend(self._finalize(ut, upper_engine=upper))
+            else:
+                break
 
     def on_audio(self, samples: Sequence[float], now_ms: int) -> list[dict]:
         events: list[dict] = []
         self.stream_samples += len(samples)
         self.engine.feed(samples)
+
         for event in self.vad.feed(samples):
             if isinstance(event, SpeechStart):
+                engine_start = event.sample + self.pad_samples
                 # Если предыдущая фраза ещё ждёт finalize, новый speech.start не должен
-                # съедать её final: сначала отдаём final, потом начинаем новую фразу.
+                # съедать её final: откладываем её до момента, когда движок догонит
+                # её аудио, но speech.start новой фразы (barge-in) отдаём сразу.
                 if self.pending_final is not None:
-                    events.extend(self._finalize())
+                    self.deferred.append((self.pending_final, engine_start))
+                    self.pending_final = None
                 self.in_speech = True
                 self.utterance_id += 1
-                self.token_start = len(self.engine.ids)
-                self.utterance_start_sample = event.sample
+                self.current = _Utterance(
+                    id=self.utterance_id,
+                    start_session=event.sample,
+                    start_engine=engine_start,
+                )
                 self.pending_final = None
                 self.last_partial_text = ""
                 events.append({
@@ -346,53 +616,106 @@ class SessionStateMachine:
                     "t": round(event.sample / SAMPLE_RATE, 3),
                 })
             elif isinstance(event, SpeechEnd):
+                ut = self.current
                 self.in_speech = False
-                self.utterance_end_sample = event.sample
-                self.pending_final = (now_ms, event.sample, event.forced)
-                events.append({
-                    "type": "speech.end", "gen": self.gen,
-                    "utteranceId": self.utterance_id,
-                    "t": round(event.sample / SAMPLE_RATE, 3),
-                })
+                if ut is not None:
+                    ut.end_session = event.sample
+                    ut.end_engine = event.sample + self.pad_samples
+                    ut.forced = event.forced
+                    ut.pending_at_ms = now_ms
+                    self.pending_final = ut
+                    self.current = None
+                    events.append({
+                        "type": "speech.end", "gen": self.gen,
+                        "utteranceId": ut.id,
+                        "t": round(event.sample / SAMPLE_RATE, 3),
+                    })
 
-        if self.in_speech and now_ms - self.last_partial_at >= self.cfg.partial_interval_ms:
-            text = self.engine.decode_from(self.token_start)
+        self._emit_deferred(events, now_ms)
+
+        if (self.in_speech and self.current is not None
+                and now_ms - self.last_partial_at >= self.cfg.partial_interval_ms):
+            indices = self._indices_for(self.current)
+            text = self._decode(indices)
             if text and text != self.last_partial_text:
                 events.append({
                     "type": "partial", "gen": self.gen,
-                    "utteranceId": self.utterance_id, "text": text,
+                    "utteranceId": self.current.id, "text": text,
                 })
                 self.last_partial_text = text
             self.last_partial_at = now_ms
 
         if self.pending_final is not None:
-            at_ms, _, _ = self.pending_final
-            if now_ms - at_ms >= self.cfg.finalize_delay_ms:
-                events.extend(self._finalize())
+            ut = self.pending_final
+            at_ms = ut.pending_at_ms if ut.pending_at_ms is not None else now_ms
+            waited = now_ms - at_ms
+            if waited >= self.cfg.finalize_delay_ms + self.cfg.engine_wait_ms:
+                events.extend(self._finalize(ut))
+            elif waited >= self.cfg.finalize_delay_ms and self._caught_up(ut):
+                events.extend(self._finalize(ut))
         return events
 
     def on_flush(self, now_ms: int) -> list[dict]:
-        if self.utterance_id == 0:
+        if self.utterance_id == 0 and not self.deferred:
             return []
-        if (self.pending_final is None and not self.in_speech
+        if (self.pending_final is None and not self.in_speech and not self.deferred
                 and self.finalized_id == self.utterance_id):
             return []  # final этой фразы уже отправлен
-        if not self.in_speech and self.pending_final is None and not self.engine.decode_from(self.token_start):
+
+        ut = self.pending_final or self.current
+        if ut is not None and self.in_speech and self.current is ut:
+            ut.end_session = self.stream_samples
+            ut.end_engine = self.stream_samples + self.pad_samples
+
+        targets = [u.end_engine for u, _ in self.deferred if u.end_engine is not None]
+        if ut is not None and ut.end_engine is not None:
+            targets.append(ut.end_engine)
+        if not targets and ut is None:
             return []
-        end_sample = self.stream_samples if self.in_speech else self.utterance_end_sample
-        self.pending_final = (now_ms - self.cfg.finalize_delay_ms, end_sample, False)
-        return self._finalize()
+
+        # Досыпаем нули, чтобы движок дочитал незавершённый чанк и lookahead.
+        pad_fn = getattr(self.engine, "pad_flush", None)
+        if callable(pad_fn):
+            pad = int(pad_fn() or 0)
+            self.pad_samples += pad
+
+        health = getattr(self.engine, "ensure_healthy", None)
+        if callable(health):
+            health()
+
+        processed = getattr(self.engine, "processed_samples", None)
+        target = max(targets) if targets else None
+        if isinstance(processed, int) and target is not None:
+            deadline = time.monotonic() + self.cfg.flush_timeout_ms / 1000
+            while processed < target and time.monotonic() < deadline:
+                if callable(health):
+                    health()
+                time.sleep(0.01)
+                processed = self.engine.processed_samples
+
+        events: list[dict] = []
+        while self.deferred:
+            prev, upper = self.deferred.pop(0)
+            events.extend(self._finalize(prev, upper_engine=upper))
+        if ut is not None:
+            if self.pending_final is ut:
+                self.pending_final = None
+            events.extend(self._finalize(ut))
+        return events
 
     def on_reset(self, gen: int, language: str) -> list[dict]:
         self.engine.reset(language)
         self.vad.reset()
         self.gen = gen
         self.in_speech = False
+        self.current = None
         self.pending_final = None
-        self.token_start = 0
+        self.deferred = []
         self.last_partial_text = ""
         self.last_partial_at = 0
         self.stream_samples = 0
+        self.pad_samples = 0
+        self.finalized_id = 0
         return [{
             "type": "ready", "gen": gen, "engine": "transformers",
             "model": getattr(self.engine, "model_id", "unknown"),
@@ -405,27 +728,32 @@ class SessionStateMachine:
         except Exception:
             log.exception("ASR engine close failed")
 
-    def _finalize(self) -> list[dict]:
-        assert self.pending_final is not None
-        _, end_sample, forced = self.pending_final
-        self.pending_final = None
-        text = self.engine.decode_from(self.token_start)
-        duration_ms = (end_sample - self.utterance_start_sample) / (SAMPLE_RATE / 1000)
+    def _finalize(self, ut: _Utterance, upper_engine: int | None = None) -> list[dict]:
+        if self.pending_final is ut:
+            self.pending_final = None
+        was_current = self.current is ut
+        if was_current:
+            self.current = None
+        end_session = ut.end_session if ut.end_session is not None else self.stream_samples
+        indices = self._indices_for(ut, upper_engine=upper_engine)
+        text = self._decode(indices)
+        duration_ms = (end_session - ut.start_session) / (SAMPLE_RATE / 1000)
         if duration_ms < self.cfg.min_utterance_ms:
             text = ""
         event = {
-            "type": "final", "gen": self.gen, "utteranceId": self.utterance_id,
+            "type": "final", "gen": self.gen, "utteranceId": ut.id,
             "text": text,
-            "startMs": round(self.utterance_start_sample / (SAMPLE_RATE / 1000), 1),
-            "endMs": round(end_sample / (SAMPLE_RATE / 1000), 1),
+            "startMs": round(ut.start_session / (SAMPLE_RATE / 1000), 1),
+            "endMs": round(end_session / (SAMPLE_RATE / 1000), 1),
         }
-        language = self.engine.language
+        language = self._language_for(indices)
         if language:
             event["language"] = language  # аддитивное поле, потребители могут игнорировать
-        if forced:
+        if ut.forced:
             event["forced"] = True
-        self.token_start = len(self.engine.ids)
-        self.last_partial_text = ""
-        self.in_speech = False
-        self.finalized_id = self.utterance_id
+        if was_current or self.current is None:
+            self.last_partial_text = ""
+        if was_current:
+            self.in_speech = False
+        self.finalized_id = max(self.finalized_id, ut.id)
         return [event]

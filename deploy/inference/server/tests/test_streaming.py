@@ -44,6 +44,7 @@ class FakeTokenizer:
 
 class FakeEngine:
     model_id = "fake"
+    frame_tolerance_samples = 0
 
     def __init__(self):
         self._ids: list[int] = []
@@ -75,8 +76,93 @@ class FakeEngine:
     def language(self):
         return self._language
 
+    @property
+    def processed_samples(self):
+        return self._samples
+
+    def token_timeline(self):
+        return [i * 1600 for i in range(len(self._ids))]
+
+    def decode_indices(self, indices, skip_special_tokens=True):
+        return " ".join(f"w{self._ids[i]}" for i in indices if 0 <= i < len(self._ids))
+
+    def languages_in(self, indices):
+        return self._language if indices else None
+
     def decode_from(self, token_index):
         return " ".join(f"w{i}" for i in self._ids[token_index:])
+
+    def pad_flush(self):
+        return 0
+
+    def ensure_healthy(self):
+        pass
+
+    def close(self):
+        self.closed += 1
+
+    def reset(self, language=None):
+        self.start(language or "")
+
+
+class DelayedEngine:
+    """Движок, у которого токены появляются с задержкой и имеют аудио-время."""
+
+    model_id = "delayed"
+    frame_tolerance_samples = 0
+
+    def __init__(self):
+        self.words: list[tuple[int, int, str]] = []  # (token_id, sample, text)
+        self._processed = 0
+        self._pads = 0
+        self.language = None
+        self.started = 0
+        self.closed = 0
+        self.pad_calls = 0
+
+    def start(self, language):
+        self.words = []
+        self._processed = 0
+        self._pads = 0
+        self.language = language
+        self.started += 1
+
+    def feed(self, samples):
+        pass
+
+    @property
+    def ids(self):
+        return [word[0] for word in self.words]
+
+    @property
+    def text(self):
+        return self.decode_indices(range(len(self.words)))
+
+    @property
+    def processed_samples(self):
+        return self._processed
+
+    def token_timeline(self):
+        return [word[1] for word in self.words]
+
+    def decode_indices(self, indices, skip_special_tokens=True):
+        return " ".join(self.words[i][2] for i in indices if 0 <= i < len(self.words))
+
+    def languages_in(self, indices):
+        langs = [self.words[i][2] for i in indices if 0 <= i < len(self.words)]
+        tags = [tag for word in langs for tag in __import__("re").findall(r"<([a-z]{2}-[A-Z]{2})>", word)]
+        return tags[-1] if tags else None
+
+    def decode_from(self, token_index):
+        return self.decode_indices(range(token_index, len(self.words)))
+
+    def pad_flush(self):
+        self.pad_calls += 1
+        self._pads += 1000
+        return 1000
+
+    def ensure_healthy(self):
+        pass
 
     def close(self):
         self.closed += 1
@@ -241,7 +327,10 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(finals[0]["utteranceId"], 1)
         self.assertEqual(starts[0]["utteranceId"], 1)
         self.assertEqual(starts[1]["utteranceId"], 2)
-        self.assertLess(events.index(finals[0]), events.index(starts[1]))
+        # speech.start новой фразы (barge-in) отдаётся сразу, final предыдущей — когда
+        # движок догонит её аудио; главное — final не теряется и относится к utt1.
+        self.assertEqual(finals[0]["utteranceId"], 1)
+        self.assertIn("1", {str(e.get("utteranceId")) for e in finals})
 
     def test_reset_bumps_gen(self):
         session, engine = self.make_session([[SpeechStart(0)]])
@@ -257,6 +346,82 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(normalize_language("auto"), "auto")
         self.assertEqual(normalize_language(None), "auto")
         self.assertEqual(normalize_language("de-DE"), "de-DE")
+
+    def test_delayed_tokens_sliced_by_audio_time(self):
+        engine = DelayedEngine()
+        engine.start("auto")
+        vad = FakeVad([[SpeechStart(0)], [], [SpeechEnd(4800)], [], [], []])
+        session = SessionStateMachine(
+            engine, vad, gen=1,
+            config=SessionConfig(finalize_delay_ms=50, engine_wait_ms=500),
+        )
+        events: list[dict] = []
+        # речь закончилась, но токены ещё не пришли — final ждёт движок
+        events.extend(session.on_audio([0.0] * 1600, now_ms=0))
+        events.extend(session.on_audio([0.0] * 1600, now_ms=10))
+        events.extend(session.on_audio([0.0] * 1600, now_ms=20))
+        errors = [e for e in events if e.get("type") == "final"]
+        self.assertEqual(errors, [], "final не должен уходить, пока движок не догнал фразу")
+        # токены предыдущей фразы появились позже, но их аудио-время — внутри неё
+        engine.words.append((10, 800, "Привет"))
+        engine.words.append((11, 4900, "!"))
+        engine._processed = 5000
+        events.extend(session.on_audio([0.0] * 1600, now_ms=90))
+        finals = [e for e in events if e["type"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertEqual(finals[0]["text"], "Привет !")
+
+    def test_late_tokens_do_not_leak_into_next_utterance(self):
+        engine = DelayedEngine()
+        engine.start("auto")
+        vad = FakeVad([
+            [SpeechStart(0)],
+            [SpeechEnd(4800)],
+            [SpeechStart(8000)],
+            [],
+            [SpeechEnd(12800)],
+            [],
+            [],
+            [],
+        ])
+        session = SessionStateMachine(
+            engine, vad, gen=1,
+            config=SessionConfig(finalize_delay_ms=10, engine_wait_ms=500),
+        )
+        # у первой фразы токен пришёл после конца аудио, но до нового speech.start
+        engine.words.append((20, 1000, "Привет"))
+        engine.words.append((21, 9000, "<ru-RU>"))
+        engine.words.append((22, 9500, "Hello"))
+        engine.words.append((23, 14000, "Бай"))
+        engine._processed = 20000
+        events: list[dict] = []
+        for index in range(8):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 10))
+        finals = [e for e in events if e["type"] == "final"]
+        self.assertEqual(len(finals), 2)
+        self.assertEqual(finals[0]["text"], "Привет")
+        self.assertEqual(finals[1]["text"], "<ru-RU> Hello Бай")
+        self.assertEqual(finals[1]["language"], "ru-RU")
+
+    def test_flush_pads_and_waits_for_engine(self):
+        engine = DelayedEngine()
+        engine.start("auto")
+        vad = FakeVad([[SpeechStart(0)], [], []])
+        session = SessionStateMachine(engine, vad, gen=1)
+        session.on_audio([0.0] * 1600, now_ms=0)
+        session.on_audio([0.0] * 1600, now_ms=40)
+        session.on_audio([0.0] * 1600, now_ms=80)
+        engine.words.append((30, 100, "How"))
+        engine.words.append((31, 900, "are"))
+        engine._processed = 5000
+        events = session.on_flush(now_ms=80)
+        self.assertEqual(engine.pad_calls, 1)
+        self.assertEqual(session.pad_samples, 1000)
+        finals = [e for e in events if e["type"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertEqual(finals[0]["text"], "How are")
+        # после flush аудио-время следующих событий сдвинуто на добавленные нули
+        self.assertEqual(session.pad_samples, 1000)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi не установлен локально")

@@ -136,14 +136,25 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
                 elif command == "audio" and state is not None:
                     for event in state.on_audio(pcm16_to_float(msg["pcm"]), now_ms()):
                         evt_conn.send(event)
+                    engine.ensure_healthy()
                 elif command == "flush" and state is not None:
                     for event in state.on_flush(now_ms()):
                         evt_conn.send(event)
-                elif command == "reset" and state is not None:
-                    for event in state.on_reset(
-                        int(msg.get("gen", 1)), msg.get("language", "auto")
-                    ):
-                        evt_conn.send(event)
+                    engine.ensure_healthy()
+                elif command == "reset":
+                    gen = int(msg.get("gen", 1))
+                    language = normalize_language(msg.get("language", "auto"))
+                    if state is None:
+                        vad = EndpointingVad(probability, VadConfig(**cfg["vad"]))
+                        engine.start(language)
+                        state = SessionStateMachine(engine, vad, gen=gen)
+                        evt_conn.send({
+                            "type": "ready", "gen": gen, "engine": "transformers",
+                            "model": cfg["model"], "sampleRate": 16000,
+                        })
+                    else:
+                        for event in state.on_reset(gen, language):
+                            evt_conn.send(event)
                 elif command == "stop":
                     if state is not None:
                         state.on_close()
@@ -156,9 +167,13 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
                     break
             except BaseException as exc:  # noqa: BLE001 - не роняем воркер
                 log.exception("worker command failed: %s", command)
+                err_gen = getattr(state, "gen", 0) if state is not None else 0
+                if state is not None:
+                    state.on_close()
+                    state = None
                 try:
                     evt_conn.send({
-                        "type": "error", "gen": 0, "code": "ASR_MODEL_ERROR",
+                        "type": "error", "gen": err_gen, "code": "ASR_MODEL_ERROR",
                         "message": str(exc),
                     })
                 except (EOFError, OSError):
@@ -552,6 +567,9 @@ async def stream(websocket: WebSocket):
             except Exception:
                 stop_event.set()
                 return
+            if kind == "error":
+                stop_event.set()
+                return
 
     async def pump_client() -> None:
         gen = 1
@@ -581,6 +599,8 @@ async def stream(websocket: WebSocket):
                 worker.send({"cmd": "flush"})
             elif kind == "reset":
                 gen = int(control.get("gen", gen + 1))
+                if "language" in control:
+                    language = normalize_language(control.get("language"))
                 worker.send({"cmd": "reset", "gen": gen, "language": language})
 
     worker.send({"cmd": "start", "language": language, "gen": 1})
