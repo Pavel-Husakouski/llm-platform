@@ -186,6 +186,7 @@ class FakeVad:
     def __init__(self, script):
         self.script = script
         self.calls = 0
+        self.utterance_resets = 0
 
     def feed(self, samples):
         events = self.script[self.calls] if self.calls < len(self.script) else []
@@ -194,6 +195,9 @@ class FakeVad:
 
     def reset(self):
         self.calls = 0
+
+    def reset_utterance(self):
+        self.utterance_resets += 1
 
 
 class VadTests(unittest.TestCase):
@@ -231,6 +235,21 @@ class VadTests(unittest.TestCase):
         ends = [event for event in events if isinstance(event, SpeechEnd)]
         self.assertTrue(ends)
         self.assertTrue(ends[0].forced)
+
+    def test_reset_utterance_keeps_timeline_and_allows_new_start(self):
+        probability = lambda chunk: 0.9  # noqa: E731
+        vad = EndpointingVad(
+            probability, VadConfig(min_speech_ms=150, min_silence_ms=500)
+        )
+        events = vad.feed([0.0] * (WINDOW_SAMPLES * 10))
+        starts = [event for event in events if isinstance(event, SpeechStart)]
+        self.assertEqual(len(starts), 1)
+        vad.reset_utterance()
+        self.assertFalse(vad.in_speech)
+        events = vad.feed([0.0] * (WINDOW_SAMPLES * 10))
+        starts2 = [event for event in events if isinstance(event, SpeechStart)]
+        self.assertEqual(len(starts2), 1)
+        self.assertGreaterEqual(starts2[0].sample, starts[0].sample + WINDOW_SAMPLES * 10)
 
 
 class DecoderTests(unittest.TestCase):
@@ -433,6 +452,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(finals[0]["text"], "How are")
         # после flush аудио-время следующих событий сдвинуто на добавленные нули
         self.assertEqual(session.pad_samples, 1000)
+        self.assertEqual(vad.utterance_resets, 1)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi не установлен локально")

@@ -788,6 +788,11 @@ class SessionStateMachine:
             if self.pending_final is ut:
                 self.pending_final = None
             events.extend(self._finalize(ut))
+        # Flush закрывает фразу силами потребителя (push-to-talk): VAD должен
+        # забыть in_speech, иначе следующая речь не даст speech.start и зависнет.
+        reset_utterance = getattr(self.vad, "reset_utterance", None)
+        if callable(reset_utterance):
+            reset_utterance()
         return events
 
     def on_reset(self, gen: int, language: str) -> list[dict]:

@@ -65,6 +65,18 @@ class EndpointingVad:
         self._silence_run = 0
         self.utterance_start = 0
 
+    def reset_utterance(self) -> None:
+        """Закрыть текущую фразу, сохранив абсолютную позицию сэмплов.
+
+        Нужен после `flush`: фраза финализирована потребителем, следующая речь
+        должна заново дать `speech.start`, а таймлайн сессии не сдвигается.
+        """
+        self._pending.clear()
+        self.in_speech = False
+        self._speech_run = 0
+        self._silence_run = 0
+        self.utterance_start = self.pos
+
     def feed(self, samples: Sequence[float]) -> list[SpeechStart | SpeechEnd]:
         events: list[SpeechStart | SpeechEnd] = []
         self._pending.extend(samples)
