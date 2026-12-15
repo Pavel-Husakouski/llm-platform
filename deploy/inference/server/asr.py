@@ -57,6 +57,7 @@ class StreamingAsrEngine(Protocol):
     def token_timeline(self) -> list[int | None] | None: ...
     def decode_indices(self, indices: Sequence[int], skip_special_tokens: bool = True) -> str: ...
     def languages_in(self, indices: Sequence[int]) -> str | None: ...
+    def token_is_word(self, index: int) -> bool: ...
     def start(self, language: str) -> None: ...
     def feed(self, samples: Sequence[float]) -> None: ...
     def decode_from(self, token_index: int) -> str: ...
@@ -161,6 +162,7 @@ class TransformersAsrEngine:
         self._language = "auto"
         self._samples_per_frame = 1280  # 8 (subsampling) * 160 (10 ms @ 16 kHz)
         self._chunk_samples = 9360  # num_samples_per_audio_chunk (lookahead=6)
+        self._word_cache: dict[int, bool] = {}
 
     # -- загрузка ---------------------------------------------------------
     def _load(self) -> None:
@@ -423,6 +425,22 @@ class TransformersAsrEngine:
         tags = _LANG_TAG.findall(full)
         return tags[-1] if tags else None
 
+    def token_is_word(self, index: int) -> bool:
+        ids = self.ids
+        if not (0 <= index < len(ids)) or self._processor is None:
+            return False
+        token_id = ids[index]
+        cached = self._word_cache.get(token_id)
+        if cached is not None:
+            return cached
+        text = self._processor.tokenizer.decode([token_id], skip_special_tokens=True).strip()
+        if not text or text.startswith("<") or text.endswith(">"):
+            result = False
+        else:
+            result = any(ch.isalnum() for ch in text)
+        self._word_cache[token_id] = result
+        return result
+
     @property
     def language(self) -> str | None:
         if self._processor is None:
@@ -468,8 +486,10 @@ class TransformersAsrEngine:
         for i in range(1, len(ids)):
             if i - 1 >= len(durs):
                 break
-            sample = (prefix - self.lookahead) * self._samples_per_frame
-            timeline[i] = max(0, sample)
+            # frame_idx * samples_per_frame — момент, когда токен декодирован.
+            # Модель отдаёт слово с задержкой (lookahead), но VAD-окно фразы
+            # включает хвост тишины, поэтому слово попадает в своё окно.
+            timeline[i] = prefix * self._samples_per_frame
             prefix += durs[i - 1]
         return timeline
 
@@ -517,6 +537,7 @@ class SessionStateMachine:
         # Фразы, чей final ждёт, пока движок догонит их аудио по времени,
         # но уже пришёл speech.start следующей фразы (upper — её начало).
         self.deferred: list[tuple[_Utterance, int | None]] = []
+        self.utterances: list[_Utterance] = []
         self.last_partial_at = 0
         self.last_partial_text = ""
         self.stream_samples = 0
@@ -527,24 +548,76 @@ class SessionStateMachine:
     def _tolerance(self) -> int:
         return int(getattr(self.engine, "frame_tolerance_samples", 0) or 0)
 
+    def _is_word(self, index: int) -> bool:
+        fn = getattr(self.engine, "token_is_word", None)
+        if callable(fn):
+            return bool(fn(index))
+        return True
+
+    def _word_owner(self, sample: int) -> int | None:
+        utts = self.utterances
+        if not utts:
+            return None
+        tol = self._tolerance()
+        for ut in utts:
+            if sample < ut.start_engine - tol:
+                continue
+            if ut.end_engine is None or sample <= ut.end_engine + tol:
+                return ut.id
+        prev = None
+        nxt = None
+        for ut in utts:
+            if ut.end_engine is not None and ut.end_engine <= sample:
+                prev = ut
+            elif ut.start_engine > sample and nxt is None:
+                nxt = ut
+        if prev is not None and nxt is not None:
+            mid = (prev.end_engine + nxt.start_engine) // 2
+            return prev.id if sample <= mid else nxt.id
+        if prev is not None:
+            return prev.id
+        if nxt is not None:
+            return nxt.id
+        return None
+
     def _indices_for(self, ut: _Utterance, upper_engine: int | None = None) -> list[int]:
+        """Токены фразы: от её первого слова до первого слова следующей.
+
+        Слова привязываются к VAD-окну по времени декодирования; пунктуация,
+        пробелы и теги языка берутся по порядку токенов между словами, поэтому
+        задержанная пунктуация не утекает в следующую фразу.
+        """
         getter = getattr(self.engine, "token_timeline", None)
         timeline = getter() if callable(getter) else None
         if not timeline:
             return []
-        tol = self._tolerance()
-        lo = max(0, ut.start_engine - tol)
-        hi = None if upper_engine is None else max(0, upper_engine - tol)
-        indices: list[int] = []
+        owned: list[int] = []
+        later_first: int | None = None
         for index, t in enumerate(timeline):
-            if t is None:
+            if t is None or not self._is_word(index):
                 continue
-            if t < lo:
-                continue
-            if hi is not None and t >= hi:
-                break
-            indices.append(index)
-        return indices
+            owner = self._word_owner(t)
+            if owner == ut.id:
+                owned.append(index)
+            elif owned and owner is not None and owner > ut.id:
+                if later_first is None:
+                    later_first = index
+        if not owned:
+            return []
+        last = owned[-1]
+        if later_first is not None and later_first <= last:
+            later_first = None
+        if later_first is None:
+            for index in range(last + 1, len(timeline)):
+                t = timeline[index]
+                if t is None or not self._is_word(index):
+                    continue
+                owner = self._word_owner(t)
+                if owner is not None and owner > ut.id:
+                    later_first = index
+                    break
+        end = later_first if later_first is not None else len(timeline)
+        return list(range(owned[0], end))
 
     def _decode(self, indices: Sequence[int]) -> str:
         if not indices:
@@ -566,12 +639,25 @@ class SessionStateMachine:
 
     def _caught_up(self, ut: _Utterance, upper_engine: int | None = None) -> bool:
         processed = getattr(self.engine, "processed_samples", None)
+        if upper_engine is not None:
+            # Ждём первое слово следующей фразы: все токены предыдущей (включая
+            # отложенную пунктуацию и тег языка) идут в потоке раньше него.
+            getter = getattr(self.engine, "token_timeline", None)
+            timeline = getter() if callable(getter) else None
+            if timeline:
+                for index, t in enumerate(timeline):
+                    if t is None or not self._is_word(index):
+                        continue
+                    owner = self._word_owner(t)
+                    if owner is not None and owner > ut.id:
+                        return True
+            nxt = next((u for u in self.utterances if u.id == ut.id + 1), None)
+            if (nxt is not None and nxt.end_engine is not None
+                    and isinstance(processed, int) and processed >= nxt.end_engine):
+                return True
         if not isinstance(processed, int):
             return True
-        if upper_engine is not None:
-            target = max(0, upper_engine - self._tolerance())
-        else:
-            target = ut.end_engine
+        target = upper_engine - self._tolerance() if upper_engine is not None else ut.end_engine
         if target is None:
             return True
         return processed >= target
@@ -608,6 +694,7 @@ class SessionStateMachine:
                     start_session=event.sample,
                     start_engine=engine_start,
                 )
+                self.utterances.append(self.current)
                 self.pending_final = None
                 self.last_partial_text = ""
                 events.append({
@@ -711,6 +798,7 @@ class SessionStateMachine:
         self.current = None
         self.pending_final = None
         self.deferred = []
+        self.utterances = []
         self.last_partial_text = ""
         self.last_partial_at = 0
         self.stream_samples = 0

@@ -89,6 +89,9 @@ class FakeEngine:
     def languages_in(self, indices):
         return self._language if indices else None
 
+    def token_is_word(self, index):
+        return 0 <= index < len(self._ids)
+
     def decode_from(self, token_index):
         return " ".join(f"w{i}" for i in self._ids[token_index:])
 
@@ -152,6 +155,14 @@ class DelayedEngine:
         langs = [self.words[i][2] for i in indices if 0 <= i < len(self.words)]
         tags = [tag for word in langs for tag in __import__("re").findall(r"<([a-z]{2}-[A-Z]{2})>", word)]
         return tags[-1] if tags else None
+
+    def token_is_word(self, index):
+        if not (0 <= index < len(self.words)):
+            return False
+        text = self.words[index][2].strip()
+        if not text or (text.startswith("<") and text.endswith(">")):
+            return False
+        return any(ch.isalnum() for ch in text)
 
     def decode_from(self, token_index):
         return self.decode_indices(range(token_index, len(self.words)))
@@ -390,8 +401,8 @@ class SessionTests(unittest.TestCase):
         )
         # у первой фразы токен пришёл после конца аудио, но до нового speech.start
         engine.words.append((20, 1000, "Привет"))
-        engine.words.append((21, 9000, "<ru-RU>"))
-        engine.words.append((22, 9500, "Hello"))
+        engine.words.append((21, 9500, "Hello"))
+        engine.words.append((22, 9600, "<ru-RU>"))
         engine.words.append((23, 14000, "Бай"))
         engine._processed = 20000
         events: list[dict] = []
@@ -400,7 +411,7 @@ class SessionTests(unittest.TestCase):
         finals = [e for e in events if e["type"] == "final"]
         self.assertEqual(len(finals), 2)
         self.assertEqual(finals[0]["text"], "Привет")
-        self.assertEqual(finals[1]["text"], "<ru-RU> Hello Бай")
+        self.assertEqual(finals[1]["text"], "Hello <ru-RU> Бай")
         self.assertEqual(finals[1]["language"], "ru-RU")
 
     def test_flush_pads_and_waits_for_engine(self):
