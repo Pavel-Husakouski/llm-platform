@@ -42,7 +42,7 @@ spec:
         fsGroup: 1001
       containers:
         - name: transcription
-          image: llm-inference:latest
+          image: llm-inference:4382e38
           imagePullPolicy: IfNotPresent
           env:
             - name: INFERENCE_ROLE
