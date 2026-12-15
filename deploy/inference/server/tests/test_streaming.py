@@ -8,13 +8,16 @@
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 import unittest
 
 SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SERVER_DIR)
 
+import jsonlog  # noqa: E402
 from asr import (  # noqa: E402
     PrefixDecoder,
     SessionConfig,
@@ -453,6 +456,203 @@ class SessionTests(unittest.TestCase):
         # после flush аудио-время следующих событий сдвинуто на добавленные нули
         self.assertEqual(session.pad_samples, 1000)
         self.assertEqual(vad.utterance_resets, 1)
+
+
+    def test_turn_id_on_all_utterance_events(self):
+        script = [
+            [SpeechStart(0)],
+            [],
+            [],
+            [],
+            [SpeechEnd(4800)],
+            [], [], [],
+        ]
+        session, _ = self.make_session(script)
+        events: list[dict] = []
+        for index in range(len(script)):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 100))
+        turn_ids = {
+            event["turnId"]
+            for event in events
+            if event["type"] in ("speech.start", "partial", "speech.end", "final")
+        }
+        self.assertEqual(len(turn_ids), 1)
+        turn_id = next(iter(turn_ids))
+        self.assertRegex(turn_id, r"^[0-9a-f]{32}$")
+        for event in events:
+            if event["type"] in ("speech.start", "partial", "speech.end", "final"):
+                self.assertEqual(event["turnId"], turn_id)
+        partials = [event for event in events if event["type"] == "partial"]
+        self.assertTrue(partials)
+        first = partials[0]
+        self.assertIn("tMs", first)
+        self.assertIn("sinceSpeechStartMs", first)
+        self.assertIn("sinceLastPartialMs", first)
+        self.assertIsNotNone(first["sinceSpeechStartMs"])
+        final = [event for event in events if event["type"] == "final"][0]
+        self.assertIn("durationMs", final)
+        self.assertEqual(final["durationMs"], round(final["endMs"] - final["startMs"], 1))
+
+    def test_turn_ids_unique_between_utterances(self):
+        script = [
+            [SpeechStart(0)],
+            [SpeechEnd(4800)],
+            [], [], [],
+            [SpeechStart(8000)],
+            [SpeechEnd(12800)],
+            [], [], [],
+        ]
+        session, _ = self.make_session(script)
+        events: list[dict] = []
+        for index in range(len(script)):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 40))
+        starts = [event for event in events if event["type"] == "speech.start"]
+        finals = [event for event in events if event["type"] == "final"]
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(len(finals), 2)
+        self.assertNotEqual(starts[0]["turnId"], starts[1]["turnId"])
+        self.assertEqual(finals[0]["turnId"], starts[0]["turnId"])
+        self.assertEqual(finals[1]["turnId"], starts[1]["turnId"])
+
+    def test_deferred_final_keeps_turn_id_and_latency(self):
+        script = [
+            [SpeechStart(0)],
+            [SpeechEnd(4800)],
+            [SpeechStart(8000)],
+            [], [], [], [],
+        ]
+        session, _ = self.make_session(
+            script, config=SessionConfig(finalize_delay_ms=120, engine_wait_ms=1500)
+        )
+        events: list[dict] = []
+        for index in range(len(script)):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 40))
+        starts = [event for event in events if event["type"] == "speech.start"]
+        finals = [event for event in events if event["type"] == "final"]
+        self.assertEqual(len(finals), 1)
+        final = finals[0]
+        self.assertTrue(final.get("deferred"))
+        self.assertEqual(final["turnId"], starts[0]["turnId"])
+        self.assertEqual(final["finalizeLatencyMs"], 120)
+
+    def test_telemetry_fields(self):
+        session, _ = self.make_session([[SpeechStart(0)]])
+        session.on_audio([0.0] * 1600, now_ms=0)
+        telemetry = session.telemetry()
+        self.assertEqual(telemetry["processedMs"], 100.0)
+        self.assertEqual(telemetry["backlogMs"], 0.0)
+        self.assertEqual(telemetry["engineQueueChunks"], 0)
+
+    def test_code_switch_slice_keeps_language_and_turn_id(self):
+        engine = DelayedEngine()
+        engine.start("auto")
+        vad = FakeVad([
+            [SpeechStart(0)],
+            [SpeechEnd(4800)],
+            [SpeechStart(8000)],
+            [],
+            [SpeechEnd(12800)],
+            [],
+            [],
+            [],
+        ])
+        session = SessionStateMachine(
+            engine, vad, gen=1,
+            config=SessionConfig(finalize_delay_ms=10, engine_wait_ms=500),
+        )
+        engine.words.append((20, 1000, "Привет"))
+        engine.words.append((21, 9500, "Hello"))
+        engine.words.append((22, 9600, "<ru-RU>"))
+        engine.words.append((23, 14000, "Бай"))
+        engine._processed = 20000
+        events: list[dict] = []
+        for index in range(8):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 10))
+        finals = [e for e in events if e["type"] == "final"]
+        starts = [e for e in events if e["type"] == "speech.start"]
+        self.assertEqual(len(finals), 2)
+        self.assertEqual(finals[0]["turnId"], starts[0]["turnId"])
+        self.assertEqual(finals[1]["turnId"], starts[1]["turnId"])
+        self.assertNotEqual(finals[0]["turnId"], finals[1]["turnId"])
+        self.assertEqual(finals[1]["language"], "ru-RU")
+
+
+class JsonLogTests(unittest.TestCase):
+    def test_stream_final_record_masks_text_by_default(self):
+        event = {
+            "type": "final", "gen": 2, "utteranceId": 3, "turnId": "a" * 32,
+            "text": "hello", "startMs": 100.0, "endMs": 900.0, "durationMs": 800.0,
+            "tMs": 900.0, "finalizeLatencyMs": 450, "forced": True, "deferred": True,
+            "language": "ru-RU",
+        }
+        record = jsonlog.stream_event_record(
+            event, cid="cid-1", consumer_id="voice-demo", worker=1, gen=2,
+            log_text=False, mono_ms=1234,
+            telemetry={"backlogMs": 12.5, "processedMs": 100.0, "engineQueueChunks": 2},
+        )
+        line = jsonlog.dumps(record)
+        self.assertNotIn("hello", line)
+        parsed = json.loads(line)
+        self.assertEqual(parsed["service"], "streaming-asr")
+        self.assertEqual(parsed["level"], "INFO")
+        self.assertEqual(parsed["event"], "final")
+        self.assertEqual(parsed["cid"], "cid-1")
+        self.assertEqual(parsed["turnId"], "a" * 32)
+        self.assertEqual(parsed["consumerId"], "voice-demo")
+        self.assertEqual(parsed["worker"], 1)
+        self.assertEqual(parsed["gen"], 2)
+        self.assertEqual(parsed["utteranceId"], 3)
+        self.assertEqual(parsed["textLen"], 5)
+        self.assertEqual(parsed["text"], "<5 chars>")
+        self.assertEqual(parsed["monoMs"], 1234)
+        self.assertEqual(parsed["tMs"], 900.0)
+        self.assertEqual(parsed["language"], "ru-RU")
+        self.assertEqual(parsed["durationMs"], 800.0)
+        self.assertEqual(parsed["finalizeLatencyMs"], 450)
+        self.assertTrue(parsed["forced"])
+        self.assertTrue(parsed["deferred"])
+        self.assertEqual(parsed["backlogMs"], 12.5)
+        self.assertEqual(parsed["processedMs"], 100.0)
+        self.assertEqual(parsed["engineQueueChunks"], 2)
+        self.assertRegex(parsed["ts"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+
+    def test_stream_text_included_when_enabled(self):
+        event = {"type": "partial", "gen": 1, "utteranceId": 1, "turnId": "b" * 32,
+                 "text": "hello", "sinceSpeechStartMs": 200,
+                 "sinceLastPartialMs": 100, "language": None}
+        record = jsonlog.stream_event_record(
+            event, cid="cid", consumer_id="c", worker=0, log_text=True,
+            session_language="ru", mono_ms=10,
+        )
+        self.assertEqual(record["text"], "hello")
+        self.assertEqual(record["language"], "ru")
+        self.assertEqual(record["sinceSpeechStartMs"], 200)
+        self.assertEqual(record["sinceLastPartialMs"], 100)
+
+    def test_stream_error_record(self):
+        record = jsonlog.stream_event_record(
+            {"type": "error", "gen": 1, "code": "ASR_MODEL_ERROR", "message": "boom"},
+            cid=None, consumer_id="c", worker=0, mono_ms=5,
+        )
+        self.assertEqual(record["level"], "ERROR")
+        self.assertEqual(record["code"], "ASR_MODEL_ERROR")
+        self.assertEqual(record["message"], "boom")
+        self.assertIsNone(record["cid"])
+
+    def test_audio_stats_gap_and_summary(self):
+        stats = jsonlog.AudioStats()
+        self.assertIsNone(stats.on_frame(100, 10))
+        self.assertEqual(stats.on_frame(100, 50), 40)
+        self.assertEqual(stats.on_frame(100, 200), 150)
+        summary = stats.summary(300)
+        self.assertEqual(summary, {
+            "frames": 3, "bytes": 300, "maxGapMs": 150, "lastFrameAgoMs": 100,
+        })
+
+    def test_normalize_id(self):
+        self.assertEqual(jsonlog.normalize_id("  abc "), "abc")
+        self.assertIsNone(jsonlog.normalize_id("   "))
+        self.assertIsNone(jsonlog.normalize_id(None))
 
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi не установлен локально")

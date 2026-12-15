@@ -89,6 +89,50 @@ Root-app платформы называется `llm-platform`, не `root`: т
 - Для API тенанта зарезервированы NodePort 30000–30009 (в k3s на `HOST:3000x`, в kind на
   `localhost:1300x`). Тенант выбирает свободный порт сам.
 
+## Correlation-id, turnId и трейсы Langfuse
+
+Сквозная корреляция: клиент передаёт `X-Correlation-Id` (UUID сессии, `cid`) на
+`transcription.llm.internal` (HTTP) и `asr-stream.llm.internal` (WS handshake), а `X-Request-Id`
+(HTTP-транскрибация) — как `turnId`/`requestId` запроса. `streaming-asr` сам назначает на каждую
+фразу `turnId` — 32 hex (`uuid4().hex`), уникальный на фразу и реконнект; он добавлен аддитивно в
+события `speech.start/partial/speech.end/final` и во все JSON-логи этой фразы. Логи обоих сервисов —
+одна JSON-строка на событие (`service`, `event`, `ts`, `cid`, `turnId`, тайминги); `transcription`
+пишет `transcription_request`/`transcription_error` без текста транскрипта. Заголовки проходят
+через edge без middleware; `Authorization`/токены не логируются.
+
+LiteLLM (`langfuse_otel`, v4 `events_only`) **не использует** `metadata.trace_id` как ID трейса:
+код колбэка лишь кладёт его в атрибут `langfuse.trace.id`, а `events_core.trace_id` — это OTel
+trace id, сгенерированный сервером (проверено 2026-12-15: при `metadata.trace_id=<32hex>` в
+ClickHouse сохранился другой `trace_id`, а переданный виден только в
+`metadata_names/metadata_values`). Чтобы трейс находился по 32-hex `turnId`, клиент передаёт
+W3C-заголовок:
+
+```http
+traceparent: 00-<turnId 32 hex>-<spanId 16 hex>-01
+```
+
+Тогда `events_core.trace_id = turnId`, `parent_span_id = spanId`; поля
+`metadata.session_id = cid`, `metadata.trace_name = 'voice-demo.turn'`, `metadata.tags` и
+`X-Correlation-Id: cid`, `X-Request-Id: turnId` передаются как есть. Проверка доставки (таблицы
+`/api/public/traces` в events_only пусты):
+
+```sh
+kubectl --context llm-platform -n platform exec clickhouse-0 -- sh -c \
+  'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query \
+   "SELECT trace_id, session_id, trace_name, tags, name, type FROM default.events_core \
+    WHERE trace_id = '"'"'<32hex>'"'"' FORMAT JSONEachRow"'
+```
+
+Для stream: `turnId` — платформенный (из `final`), его же нужно слать в `traceparent` и
+`metadata.trace_id`. Для push-to-talk исходный `turnId = <cid>#uN` не 32-hex:
+`transcription` возвращает в ответе аддитивный заголовок `X-Turn-Id` — 32-hex (`X-Request-Id`
+как есть, если уже 32 hex, иначе `sha256(X-Request-Id)[:32]`; без `X-Request-Id` — от `cid`),
+тем же `traceId` пишется в JSON-логах `transcription_request`/`transcription_error`. Клиент
+шлёт `X-Turn-Id` в `traceparent`/`metadata.trace_id`, а исходный `turnId` — в
+`metadata.trace_metadata`/`tags`. Логи LiteLLM-пода по умолчанию `cid`/`turnId` не содержат;
+корреляция ищется в логах `inference` по `cid`/`turnId`/`traceId` и в Langfuse/ClickHouse по
+`trace_id`/`session_id`.
+
 ## ClickHouse и Grafana
 
 ClickHouse — один на платформу, в namespace `platform` (общий data plane, рядом общий Postgres

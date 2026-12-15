@@ -16,7 +16,6 @@ import json
 import logging
 import multiprocessing as mp
 import os
-import sys
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -26,6 +25,7 @@ from typing import Any
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+import jsonlog
 from asr import DEFAULT_MODEL, normalize_language
 from vad import VadConfig
 
@@ -33,19 +33,8 @@ log = logging.getLogger("streaming-asr")
 
 
 def _configure_logging() -> None:
-    """Настроить handler для логов сервиса и воркеров (uvicorn root не трогает)."""
-    level_name = os.getenv("STREAMING_LOG_LEVEL", "INFO").upper()
-    level = getattr(logging, level_name, logging.INFO)
-    if not any(getattr(h, "_streaming_asr", False) for h in log.handlers):
-        handler = logging.StreamHandler(sys.stderr)
-        handler._streaming_asr = True  # type: ignore[attr-defined]
-        handler.setFormatter(logging.Formatter(
-            "%(asctime)s.%(msecs)03d %(levelname)s [%(processName)s] %(message)s",
-            "%Y-%m-%d %H:%M:%S",
-        ))
-        log.addHandler(handler)
-    log.setLevel(level)
-    log.propagate = False
+    """JSON-логи сервиса и воркеров в stderr (uvicorn root не трогает)."""
+    jsonlog.configure_logger(log, "STREAMING_LOG_LEVEL", "INFO")
 
 
 _configure_logging()
@@ -53,12 +42,16 @@ SAMPLE_RATE = 16_000
 MAX_FRAME_BYTES = SAMPLE_RATE * 2  # 1 с PCM16 — защита от гигантских фреймов
 
 
+def _emit_log(event: str, level: str = "INFO", **fields: Any) -> None:
+    jsonlog.emit(log, jsonlog.make_record(jsonlog.SERVICE_STREAMING, event, level, **fields))
+
+
 def _load_consumers() -> dict[str, str]:
     try:
         value = json.loads(os.getenv("STREAMING_CONSUMERS", "{}"))
         return value if isinstance(value, dict) else {}
     except json.JSONDecodeError:
-        log.warning("STREAMING_CONSUMERS is not valid JSON; auth map is empty")
+        _emit_log("config.warning", "WARNING", message="STREAMING_CONSUMERS is not valid JSON; auth map is empty")
         return {}
 
 
@@ -79,6 +72,13 @@ class Settings:
     log_text: bool = field(
         default_factory=lambda: os.getenv("STREAMING_LOG_TEXT", "0").lower() in ("1", "true", "yes")
     )
+    audio_gap_ms: int = field(default_factory=lambda: int(os.getenv("STREAMING_AUDIO_GAP_MS", "1000")))
+    backpressure_ms: float = field(
+        default_factory=lambda: float(os.getenv("STREAMING_BACKPRESSURE_MS", "1500"))
+    )
+    send_backpressure_ms: float = field(
+        default_factory=lambda: float(os.getenv("STREAMING_SEND_BACKPRESSURE_MS", "100"))
+    )
     consumers: dict[str, str] = field(default_factory=lambda: _load_consumers())
     vad: VadConfig = field(default_factory=lambda: VadConfig(
         threshold=float(os.getenv("VAD_THRESHOLD", "0.5")),
@@ -92,22 +92,40 @@ class Settings:
 settings = Settings()
 
 
-def _log_worker_event(worker_index: int, event: dict[str, Any]) -> None:
-    """Пишем каждое событие воркера с таймстемпом для привязки к моменту речи."""
-    payload = dict(event)
-    if not settings.log_text and isinstance(payload.get("text"), str):
-        payload["text"] = f"<{len(payload['text'])} chars>"
-    level = logging.INFO
-    if payload.get("type") == "error":
-        level = logging.ERROR
-    elif payload.get("type") in ("partial",):
-        level = logging.DEBUG if not settings.log_text else logging.INFO
-    log.log(
-        level,
-        "event worker=%s %s",
-        worker_index,
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+def _log_worker_event(
+    worker_index: int,
+    event: dict[str, Any],
+    *,
+    cid: str | None,
+    consumer_id: str,
+    session_language: str | None,
+    telemetry: dict[str, Any] | None = None,
+    gen: int | None = None,
+) -> None:
+    """Пишем событие воркера одной JSON-строкой (формат — jsonlog.stream_event_record)."""
+    record = jsonlog.stream_event_record(
+        event,
+        cid=cid,
+        consumer_id=consumer_id,
+        worker=worker_index,
+        gen=gen,
+        log_text=settings.log_text,
+        telemetry=telemetry,
+        session_language=session_language,
+        mono_ms=now_ms(),
     )
+    jsonlog.emit(log, record)
+
+
+def _remote_addr(websocket: WebSocket) -> str | None:
+    client = getattr(websocket, "client", None)
+    if client is None:
+        return None
+    host = getattr(client, "host", None)
+    port = getattr(client, "port", None)
+    if host is None:
+        return str(client)
+    return f"{host}:{port}" if port is not None else str(host)
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +154,15 @@ def now_ms() -> int:
 # ---------------------------------------------------------------------------
 # Worker process
 # ---------------------------------------------------------------------------
-def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
+def _send_state_events(evt_conn, state, events: list[dict[str, Any]]) -> None:
+    for event in events:
+        payload = dict(event)
+        if state is not None:
+            payload["_telemetry"] = state.telemetry()
+        evt_conn.send(payload)
+
+
+def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any], worker_index: int) -> None:
     try:
         from asr import SessionStateMachine, TransformersAsrEngine
         from vad import EndpointingVad, SileroVadProbability
@@ -146,9 +172,10 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
         )
         engine.load()
         probability = SileroVadProbability()
-        log.info(
-            "worker ready model=%s vram=%s lookahead_ms=%s",
-            cfg["model"], engine.vram_bytes, engine.lookahead_ms,
+        _emit_log(
+            "worker.ready", worker=worker_index, model=cfg["model"],
+            vramBytes=engine.vram_bytes, lookaheadMs=engine.lookahead_ms,
+            monoMs=now_ms(),
         )
         evt_conn.send({
             "type": "worker.ready",
@@ -157,6 +184,7 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
             "lookaheadMs": engine.lookahead_ms,
         })
     except BaseException as exc:  # noqa: BLE001 - сообщаем родителю и выходим
+        _emit_log("worker.error", "ERROR", worker=worker_index, error=str(exc), monoMs=now_ms())
         try:
             evt_conn.send({"type": "worker.error", "message": str(exc)})
         except Exception:
@@ -164,6 +192,7 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
         return
 
     state: SessionStateMachine | None = None
+    session_cid: str | None = None
     try:
         while True:
             try:
@@ -173,51 +202,74 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
             command = msg.get("cmd")
             try:
                 if command == "start":
+                    session_cid = jsonlog.normalize_id(msg.get("cid"))
                     language = normalize_language(msg.get("language", "auto"))
+                    gen = int(msg.get("gen", 1))
                     vad = EndpointingVad(probability, VadConfig(**cfg["vad"]))
                     engine.start(language)
-                    state = SessionStateMachine(engine, vad, gen=int(msg.get("gen", 1)))
-                    log.info("worker command start gen=%s language=%s", msg.get("gen", 1), language)
+                    state = SessionStateMachine(engine, vad, gen=gen)
+                    _emit_log(
+                        "worker.start", worker=worker_index, cid=session_cid,
+                        gen=gen, language=language, monoMs=now_ms(),
+                    )
                     evt_conn.send({"type": "session.started"})
                 elif command == "audio" and state is not None:
-                    for event in state.on_audio(pcm16_to_float(msg["pcm"]), now_ms()):
-                        evt_conn.send(event)
+                    _send_state_events(
+                        evt_conn, state, state.on_audio(pcm16_to_float(msg["pcm"]), now_ms())
+                    )
                     engine.ensure_healthy()
                 elif command == "flush" and state is not None:
-                    log.info("worker command flush gen=%s", state.gen)
-                    for event in state.on_flush(now_ms()):
-                        evt_conn.send(event)
+                    _emit_log(
+                        "worker.flush", worker=worker_index, cid=session_cid,
+                        gen=state.gen, monoMs=now_ms(),
+                    )
+                    _send_state_events(evt_conn, state, state.on_flush(now_ms()))
                     engine.ensure_healthy()
                 elif command == "reset":
                     gen = int(msg.get("gen", 1))
+                    if msg.get("cid") is not None:
+                        session_cid = jsonlog.normalize_id(msg.get("cid"))
                     language = normalize_language(msg.get("language", "auto"))
-                    log.info("worker command reset gen=%s language=%s", gen, language)
+                    _emit_log(
+                        "worker.reset", worker=worker_index, cid=session_cid,
+                        gen=gen, language=language, monoMs=now_ms(),
+                    )
                     if state is None:
                         vad = EndpointingVad(probability, VadConfig(**cfg["vad"]))
                         engine.start(language)
                         state = SessionStateMachine(engine, vad, gen=gen)
-                        evt_conn.send({
+                        ready = {
                             "type": "ready", "gen": gen, "engine": "transformers",
                             "model": cfg["model"], "sampleRate": 16000,
-                        })
+                        }
+                        _send_state_events(evt_conn, state, [ready])
                     else:
-                        for event in state.on_reset(gen, language):
-                            evt_conn.send(event)
+                        _send_state_events(evt_conn, state, state.on_reset(gen, language))
                 elif command == "stop":
-                    log.info("worker command stop gen=%s",
-                             getattr(state, "gen", None) if state is not None else None)
+                    _emit_log(
+                        "worker.stop", worker=worker_index, cid=session_cid,
+                        gen=getattr(state, "gen", None) if state is not None else None,
+                        monoMs=now_ms(),
+                    )
                     if state is not None:
                         state.on_close()
                         state = None
+                    session_cid = None
                     evt_conn.send({"type": "session.stopped"})
                 elif command == "shutdown":
-                    log.info("worker command shutdown")
+                    _emit_log(
+                        "worker.shutdown", worker=worker_index, cid=session_cid,
+                        monoMs=now_ms(),
+                    )
                     if state is not None:
                         state.on_close()
                         state = None
                     break
             except BaseException as exc:  # noqa: BLE001 - не роняем воркер
-                log.exception("worker command failed: %s", command)
+                _emit_log(
+                    "worker.error", "ERROR", worker=worker_index, cid=session_cid,
+                    command=command, error=str(exc), monoMs=now_ms(),
+                )
                 err_gen = getattr(state, "gen", 0) if state is not None else 0
                 if state is not None:
                     state.on_close()
@@ -245,7 +297,7 @@ class Worker:
         self.cmd_parent, cmd_child = context.Pipe()
         self.evt_parent, evt_child = context.Pipe()
         self.process = context.Process(
-            target=_worker_main, args=(cmd_child, evt_child, cfg), daemon=True
+            target=_worker_main, args=(cmd_child, evt_child, cfg, index), daemon=True
         )
         self.process.name = f"asr-worker-{index}"
         self.busy = False
@@ -268,7 +320,10 @@ class Worker:
                     self.info = message
                     return True
                 if message.get("type") == "worker.error":
-                    log.error("worker %s failed to load: %s", self.index, message.get("message"))
+                    _emit_log(
+                        "worker.load_error", "ERROR", worker=self.index,
+                        error=message.get("message"), monoMs=now_ms(),
+                    )
                     return False
             if not self.process.is_alive():
                 return False
@@ -490,9 +545,9 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, candidate.start)
     pool = candidate
-    log.info(
-        "streaming-asr ready: model=%s dtype=%s lookahead=%s workers=%s",
-        settings.model, settings.dtype, settings.lookahead, settings.workers,
+    _emit_log(
+        "server.ready", model=settings.model, dtype=settings.dtype,
+        lookahead=settings.lookahead, workers=settings.workers, monoMs=now_ms(),
     )
     try:
         yield
@@ -531,9 +586,15 @@ def metrics_endpoint():
 @app.websocket("/v1/stream")
 async def stream(websocket: WebSocket):
     await websocket.accept()
+    cid = jsonlog.normalize_id(websocket.headers.get("x-correlation-id"))
+    remote = _remote_addr(websocket)
     consumer_id = authenticate(websocket)
     if consumer_id is None:
         metrics.rejected_inc("unauthorized")
+        _emit_log(
+            "session.reject", "WARNING", cid=cid, consumerId=None, reason="unauthorized",
+            remote=remote, monoMs=now_ms(),
+        )
         await send_error(websocket, "ASR_UNAUTHORIZED", "invalid token")
         await websocket.close(code=1008)
         return
@@ -544,12 +605,20 @@ async def stream(websocket: WebSocket):
         sample_rate = 0
     if sample_rate != SAMPLE_RATE:
         metrics.rejected_inc("bad_format")
+        _emit_log(
+            "session.reject", "WARNING", cid=cid, consumerId=consumer_id, reason="bad_format",
+            remote=remote, monoMs=now_ms(),
+        )
         await send_error(websocket, "ASR_BAD_FORMAT", "sampleRate must be 16000")
         await websocket.close(code=1003)
         return
 
     if not registry.try_acquire(consumer_id):
         metrics.rejected_inc("overloaded")
+        _emit_log(
+            "session.reject", "WARNING", cid=cid, consumerId=consumer_id, reason="overloaded",
+            remote=remote, monoMs=now_ms(),
+        )
         await send_error(websocket, "ASR_OVERLOADED", "session limit reached")
         await websocket.close(code=1013)
         return
@@ -559,50 +628,76 @@ async def stream(websocket: WebSocket):
     if worker is None:
         registry.release(consumer_id)
         metrics.rejected_inc("overloaded")
+        _emit_log(
+            "session.reject", "WARNING", cid=cid, consumerId=consumer_id, reason="no_worker",
+            remote=remote, monoMs=now_ms(),
+        )
         await send_error(websocket, "ASR_OVERLOADED", "no free worker")
         await websocket.close(code=1013)
         return
 
     language = normalize_language(websocket.query_params.get("language", "auto"))
     metrics.session_started()
-    log.info("session start consumer=%s language=%s worker=%s",
-             consumer_id, language, worker.index)
+    opened_mono = now_ms()
+    gen = 1
+    stats = jsonlog.AudioStats()
+    close_info: dict[str, Any] = {"reason": None, "code": None}
+    _emit_log(
+        "session.open", cid=cid, consumerId=consumer_id, worker=worker.index,
+        language=language, remote=remote, monoMs=opened_mono,
+    )
     stop_event = asyncio.Event()
+
+    def log_audio_summary(mono_ms: int) -> None:
+        jsonlog.emit(log, jsonlog.audio_summary_record(
+            cid=cid, consumer_id=consumer_id, worker=worker.index, gen=gen,
+            stats=stats, mono_ms=mono_ms,
+        ))
 
     async def pump_worker() -> None:
         loop = asyncio.get_running_loop()
         speech_started: float | None = None
-        speech_ended: float | None = None
+        speech_ended_at: dict[Any, float] = {}
         first_partial_seen = False
+        last_backpressure_log = 0
         while not stop_event.is_set():
             try:
                 got = await loop.run_in_executor(None, worker.evt_parent.poll, 0.5)
             except Exception:
-                await send_error(websocket, "ASR_INTERNAL", "worker pipe failed")
+                close_info["reason"] = "worker.pipe"
+                await send_error(websocket, "ASR_INTERNAL", "worker pipe failed", gen)
                 stop_event.set()
                 return
             if not got:
                 if not worker.process.is_alive():
-                    await send_error(websocket, "ASR_INTERNAL", "worker exited")
+                    close_info["reason"] = "worker.exited"
+                    await send_error(websocket, "ASR_INTERNAL", "worker exited", gen)
                     stop_event.set()
                     return
                 continue
             try:
                 event = worker.evt_parent.recv()
             except (EOFError, OSError):
-                await send_error(websocket, "ASR_INTERNAL", "worker exited")
+                close_info["reason"] = "worker.pipe"
+                await send_error(websocket, "ASR_INTERNAL", "worker exited", gen)
                 stop_event.set()
                 return
             kind = event.get("type")
             if kind in ("worker.ready", "worker.error", "session.started", "session.stopped"):
-                log.debug("worker internal event worker=%s %s", worker.index, event)
+                _emit_log(
+                    "worker.internal", "DEBUG", worker=worker.index, cid=cid, type=kind,
+                    monoMs=now_ms(),
+                )
                 if kind == "session.stopped":
                     stop_event.set()
                 continue
-            _log_worker_event(worker.index, event)
+            telemetry = event.pop("_telemetry", None)
+            _log_worker_event(
+                worker.index, event, cid=cid, consumer_id=consumer_id,
+                session_language=language, telemetry=telemetry, gen=gen,
+            )
             if kind == "speech.start":
                 speech_started = time.monotonic()
-                speech_ended = None
                 first_partial_seen = False
             elif kind == "partial" and speech_started is not None and not first_partial_seen:
                 # speech.start приходит после min_speech_ms детекции; добавляем его,
@@ -612,33 +707,78 @@ async def stream(websocket: WebSocket):
                 )
                 first_partial_seen = True
             elif kind == "speech.end":
-                speech_ended = time.monotonic()
-            elif kind == "final" and speech_ended is not None:
-                metrics.observe_finalize((time.monotonic() - speech_ended) * 1000)
-                speech_ended = None
+                speech_ended_at[event.get("utteranceId")] = time.monotonic()
+            elif kind == "final":
+                ended = speech_ended_at.pop(event.get("utteranceId"), None)
+                if ended is not None:
+                    metrics.observe_finalize((time.monotonic() - ended) * 1000)
+            if telemetry:
+                backlog = telemetry.get("backlogMs")
+                if isinstance(backlog, (int, float)) and backlog >= settings.backpressure_ms:
+                    mono = now_ms()
+                    if mono - last_backpressure_log >= 1000:
+                        _emit_log(
+                            "backpressure", "WARNING", cid=cid, consumerId=consumer_id,
+                            worker=worker.index, gen=gen, turnId=event.get("turnId"),
+                            backlogMs=backlog, processedMs=telemetry.get("processedMs"),
+                            engineQueueChunks=telemetry.get("engineQueueChunks"),
+                            monoMs=mono,
+                        )
+                        last_backpressure_log = mono
             try:
                 await websocket.send_json(event)
             except Exception:
+                close_info["reason"] = "client.disconnect"
                 stop_event.set()
                 return
             if kind == "error":
+                close_info["reason"] = "worker.error"
                 stop_event.set()
                 return
 
     async def pump_client() -> None:
-        gen = 1
+        nonlocal gen, language
         while not stop_event.is_set():
-            message = await websocket.receive()
+            try:
+                message = await websocket.receive()
+            except Exception:
+                close_info["reason"] = "client.disconnect"
+                stop_event.set()
+                return
             if message.get("type") == "websocket.disconnect":
+                close_info["reason"] = "client.disconnect"
+                close_info["code"] = message.get("code")
                 stop_event.set()
                 return
             pcm = message.get("bytes")
             if pcm is not None:
                 if len(pcm) % 2 or len(pcm) > MAX_FRAME_BYTES:
+                    reason = "odd_size" if len(pcm) % 2 else "too_large"
+                    _emit_log(
+                        "audio.drop", "WARNING", cid=cid, consumerId=consumer_id,
+                        worker=worker.index, gen=gen, bytes=len(pcm), reason=reason,
+                        frames=stats.frames, totalBytes=stats.bytes, monoMs=now_ms(),
+                    )
                     await send_error(websocket, "ASR_BAD_FORMAT",
                                      "PCM16LE frame must be <=1s and even-sized", gen)
                     continue
+                mono = now_ms()
+                gap = stats.on_frame(len(pcm), mono)
+                if gap is not None and gap > settings.audio_gap_ms:
+                    _emit_log(
+                        "audio.gap", "WARNING", cid=cid, consumerId=consumer_id,
+                        worker=worker.index, gen=gen, gapMs=gap, frames=stats.frames,
+                        bytes=stats.bytes, monoMs=mono,
+                    )
+                send_start = time.monotonic()
                 worker.send({"cmd": "audio", "pcm": pcm})
+                send_ms = (time.monotonic() - send_start) * 1000.0
+                if send_ms >= settings.send_backpressure_ms:
+                    _emit_log(
+                        "backpressure", "WARNING", cid=cid, consumerId=consumer_id,
+                        worker=worker.index, gen=gen, sendMs=round(send_ms, 1),
+                        frames=stats.frames, bytes=len(pcm), monoMs=now_ms(),
+                    )
                 continue
             text = message.get("text")
             if text is None:
@@ -650,20 +790,31 @@ async def stream(websocket: WebSocket):
                 continue
             kind = control.get("type")
             if kind == "flush":
-                log.info("client command flush gen=%s", gen)
+                _emit_log(
+                    "client.flush", cid=cid, consumerId=consumer_id, worker=worker.index,
+                    gen=gen, monoMs=now_ms(),
+                )
+                log_audio_summary(now_ms())
                 worker.send({"cmd": "flush"})
             elif kind == "reset":
                 gen = int(control.get("gen", gen + 1))
                 if "language" in control:
                     language = normalize_language(control.get("language"))
-                log.info("client command reset gen=%s language=%s", gen, language)
-                worker.send({"cmd": "reset", "gen": gen, "language": language})
+                _emit_log(
+                    "client.reset", cid=cid, consumerId=consumer_id, worker=worker.index,
+                    gen=gen, language=language, monoMs=now_ms(),
+                )
+                worker.send({"cmd": "reset", "gen": gen, "language": language, "cid": cid})
 
-    worker.send({"cmd": "start", "language": language, "gen": 1})
+    worker.send({"cmd": "start", "language": language, "gen": 1, "cid": cid})
     await websocket.send_json({
         "type": "ready", "gen": 1, "engine": "transformers",
         "model": settings.model, "sampleRate": SAMPLE_RATE,
     })
+    _emit_log(
+        "session.ready", cid=cid, consumerId=consumer_id, worker=worker.index,
+        gen=1, language=language, model=settings.model, monoMs=now_ms(),
+    )
 
     tasks = [asyncio.create_task(pump_client()), asyncio.create_task(pump_worker())]
     try:
@@ -679,13 +830,26 @@ async def stream(websocket: WebSocket):
             try:
                 task.result()
             except Exception:
-                pass
+                if close_info["reason"] is None:
+                    close_info["reason"] = "internal"
     finally:
         stop_event.set()
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, pool.release, worker)
-        registry.release(consumer_id)
-        log.info("session end consumer=%s worker=%s", consumer_id, worker.index)
+        try:
+            await loop.run_in_executor(None, pool.release, worker)
+        finally:
+            registry.release(consumer_id)
+        closed_mono = now_ms()
+        log_audio_summary(closed_mono)
+        summary = stats.summary(closed_mono)
+        _emit_log(
+            "session.close", cid=cid, consumerId=consumer_id, worker=worker.index,
+            gen=gen, monoMs=closed_mono, durationMs=closed_mono - opened_mono,
+            reason=close_info.get("reason") or "unknown",
+            closeCode=close_info.get("code"),
+            frames=summary["frames"], bytes=summary["bytes"],
+            maxGapMs=summary["maxGapMs"], lastFrameAgoMs=summary["lastFrameAgoMs"],
+        )
         try:
             await websocket.close()
         except Exception:

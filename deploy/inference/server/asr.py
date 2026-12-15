@@ -20,9 +20,11 @@ import queue
 import re
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
+import jsonlog
 from vad import EndpointingVad, SpeechEnd, SpeechStart
 
 log = logging.getLogger("streaming-asr")
@@ -54,6 +56,8 @@ class StreamingAsrEngine(Protocol):
     def language(self) -> str | None: ...
     @property
     def processed_samples(self) -> int: ...
+    @property
+    def queue_chunks(self) -> int: ...
     def token_timeline(self) -> list[int | None] | None: ...
     def decode_indices(self, indices: Sequence[int], skip_special_tokens: bool = True) -> str: ...
     def languages_in(self, indices: Sequence[int]) -> str | None: ...
@@ -463,6 +467,17 @@ class TransformersAsrEngine:
         frames = sum(durs)
         return max(0, (frames - self.lookahead) * self._samples_per_frame)
 
+    @property
+    def queue_chunks(self) -> int:
+        """Сколько элементов лежит в очереди входных чанков движка."""
+        session = self._session
+        if session is None:
+            return 0
+        try:
+            return int(session.in_q.qsize())
+        except Exception:
+            return 0
+
     def token_timeline(self) -> list[int | None] | None:
         """Для каждого token id — позиция в engine-аудио (в сэмплах) или None.
 
@@ -509,12 +524,15 @@ class SessionConfig:
 @dataclass
 class _Utterance:
     id: int
+    turn_id: str
     start_session: int
     start_engine: int
     end_session: int | None = None
     end_engine: int | None = None
     forced: bool = False
     pending_at_ms: int | None = None
+    started_mono_ms: int | None = None
+    last_partial_ms: int | None = None
 
 
 class SessionStateMachine:
@@ -662,6 +680,26 @@ class SessionStateMachine:
             return True
         return processed >= target
 
+    def telemetry(self) -> dict:
+        """Наблюдаемость очереди движка для лог-строк событий."""
+        out: dict = {}
+        processed = getattr(self.engine, "processed_samples", None)
+        if isinstance(processed, int):
+            out["processedMs"] = round(processed / 16.0, 1)
+            fed = self.stream_samples + self.pad_samples
+            out["backlogMs"] = round(max(0, fed - processed) / 16.0, 1)
+        else:
+            out["processedMs"] = None
+            out["backlogMs"] = None
+        queue_chunks = getattr(self.engine, "queue_chunks", None)
+        if callable(queue_chunks):
+            try:
+                queue_chunks = queue_chunks()
+            except Exception:
+                queue_chunks = None
+        out["engineQueueChunks"] = int(queue_chunks) if isinstance(queue_chunks, int) else 0
+        return out
+
     def _emit_deferred(self, events: list[dict], now_ms: int) -> None:
         while self.deferred:
             ut, upper = self.deferred[0]
@@ -669,7 +707,7 @@ class SessionStateMachine:
             overdue = now_ms - at_ms >= self.cfg.finalize_delay_ms + self.cfg.engine_wait_ms
             if self._caught_up(ut, upper) or overdue:
                 self.deferred.pop(0)
-                events.extend(self._finalize(ut, upper_engine=upper))
+                events.extend(self._finalize(ut, upper_engine=upper, deferred=True, now_ms=now_ms))
             else:
                 break
 
@@ -691,8 +729,10 @@ class SessionStateMachine:
                 self.utterance_id += 1
                 self.current = _Utterance(
                     id=self.utterance_id,
+                    turn_id=uuid.uuid4().hex,
                     start_session=event.sample,
                     start_engine=engine_start,
+                    started_mono_ms=now_ms,
                 )
                 self.utterances.append(self.current)
                 self.pending_final = None
@@ -700,7 +740,9 @@ class SessionStateMachine:
                 events.append({
                     "type": "speech.start", "gen": self.gen,
                     "utteranceId": self.utterance_id,
+                    "turnId": self.current.turn_id,
                     "t": round(event.sample / SAMPLE_RATE, 3),
+                    "tMs": round(event.sample / 16.0, 1),
                 })
             elif isinstance(event, SpeechEnd):
                 ut = self.current
@@ -715,7 +757,9 @@ class SessionStateMachine:
                     events.append({
                         "type": "speech.end", "gen": self.gen,
                         "utteranceId": ut.id,
+                        "turnId": ut.turn_id,
                         "t": round(event.sample / SAMPLE_RATE, 3),
+                        "tMs": round(event.sample / 16.0, 1),
                     })
 
         self._emit_deferred(events, now_ms)
@@ -725,10 +769,24 @@ class SessionStateMachine:
             indices = self._indices_for(self.current)
             text = self._decode(indices)
             if text and text != self.last_partial_text:
+                ut = self.current
+                since_start = (
+                    max(0, now_ms - ut.started_mono_ms)
+                    if ut.started_mono_ms is not None else None
+                )
+                since_last = (
+                    max(0, now_ms - ut.last_partial_ms)
+                    if ut.last_partial_ms is not None else since_start
+                )
                 events.append({
                     "type": "partial", "gen": self.gen,
-                    "utteranceId": self.current.id, "text": text,
+                    "utteranceId": ut.id, "turnId": ut.turn_id,
+                    "text": text,
+                    "tMs": round(self.stream_samples / 16.0, 1),
+                    "sinceSpeechStartMs": since_start,
+                    "sinceLastPartialMs": since_last,
                 })
+                ut.last_partial_ms = now_ms
                 self.last_partial_text = text
             self.last_partial_at = now_ms
 
@@ -737,9 +795,9 @@ class SessionStateMachine:
             at_ms = ut.pending_at_ms if ut.pending_at_ms is not None else now_ms
             waited = now_ms - at_ms
             if waited >= self.cfg.finalize_delay_ms + self.cfg.engine_wait_ms:
-                events.extend(self._finalize(ut))
+                events.extend(self._finalize(ut, now_ms=now_ms))
             elif waited >= self.cfg.finalize_delay_ms and self._caught_up(ut):
-                events.extend(self._finalize(ut))
+                events.extend(self._finalize(ut, now_ms=now_ms))
         return events
 
     def on_flush(self, now_ms: int) -> list[dict]:
@@ -783,11 +841,11 @@ class SessionStateMachine:
         events: list[dict] = []
         while self.deferred:
             prev, upper = self.deferred.pop(0)
-            events.extend(self._finalize(prev, upper_engine=upper))
+            events.extend(self._finalize(prev, upper_engine=upper, deferred=True, now_ms=now_ms))
         if ut is not None:
             if self.pending_final is ut:
                 self.pending_final = None
-            events.extend(self._finalize(ut))
+            events.extend(self._finalize(ut, now_ms=now_ms))
         # Flush закрывает фразу силами потребителя (push-to-talk): VAD должен
         # забыть in_speech, иначе следующая речь не даст speech.start и зависнет.
         reset_utterance = getattr(self.vad, "reset_utterance", None)
@@ -818,10 +876,18 @@ class SessionStateMachine:
     def on_close(self) -> None:
         try:
             self.engine.close()
-        except Exception:
-            log.exception("ASR engine close failed")
+        except Exception as exc:
+            jsonlog.emit(log, jsonlog.make_record(
+                jsonlog.SERVICE_STREAMING, "engine.close_error", "ERROR", error=str(exc),
+            ))
 
-    def _finalize(self, ut: _Utterance, upper_engine: int | None = None) -> list[dict]:
+    def _finalize(
+        self,
+        ut: _Utterance,
+        upper_engine: int | None = None,
+        deferred: bool = False,
+        now_ms: int | None = None,
+    ) -> list[dict]:
         if self.pending_final is ut:
             self.pending_final = None
         was_current = self.current is ut
@@ -835,10 +901,17 @@ class SessionStateMachine:
             text = ""
         event = {
             "type": "final", "gen": self.gen, "utteranceId": ut.id,
+            "turnId": ut.turn_id,
             "text": text,
             "startMs": round(ut.start_session / (SAMPLE_RATE / 1000), 1),
             "endMs": round(end_session / (SAMPLE_RATE / 1000), 1),
+            "durationMs": round(duration_ms, 1),
+            "tMs": round(end_session / 16.0, 1),
         }
+        if ut.pending_at_ms is not None and now_ms is not None:
+            event["finalizeLatencyMs"] = max(0, now_ms - ut.pending_at_ms)
+        if deferred:
+            event["deferred"] = True
         language = self._language_for(indices)
         if language:
             event["language"] = language  # аддитивное поле, потребители могут игнорировать

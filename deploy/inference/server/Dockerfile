@@ -28,7 +28,7 @@ RUN python3 -m pip install torch torchaudio --index-url https://download.pytorch
 COPY requirements.txt /opt/requirements.txt
 RUN python3 -m pip install -r /opt/requirements.txt
 
-COPY main.py embeddings.py transcription.py audio.py qwen3_embeddings.py parakeet.py lid_model.py lid.py asr.py vad.py streaming.py /app/
+COPY main.py embeddings.py transcription.py audio.py qwen3_embeddings.py parakeet.py lid_model.py lid.py asr.py vad.py streaming.py jsonlog.py /app/
 
 WORKDIR /app
 EXPOSE 8000
