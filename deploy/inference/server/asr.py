@@ -76,7 +76,7 @@ class _PrefixDecoderBase:
     def __init__(self, tokenizer, on_end=None):
         self.tokenizer = tokenizer
         self.ids: list[int] = []
-        self._text = ""
+        self._text: str | None = None
         self._lock = threading.Lock()
         self._on_end = on_end
 
@@ -87,7 +87,9 @@ class _PrefixDecoderBase:
             ids = list(value)
         with self._lock:
             self.ids.extend(ids)
-            self._text = self.tokenizer.decode(self.ids, skip_special_tokens=True)
+            # Не декодируем весь префикс на каждом шаге: это O(n^2) и заметно
+            # тормозит длинные сессии. Текст собирается лениво в `text`.
+            self._text = None
 
     def end(self) -> None:
         if self._on_end is not None:
@@ -96,6 +98,8 @@ class _PrefixDecoderBase:
     @property
     def text(self) -> str:
         with self._lock:
+            if self._text is None:
+                self._text = self.tokenizer.decode(self.ids, skip_special_tokens=True)
             return self._text
 
     def snapshot_ids(self) -> list[int]:
@@ -234,10 +238,21 @@ class TransformersAsrEngine:
         if durs is None:
             return
         try:
-            session.durations = [
-                int(item.reshape(-1).tolist()[0]) if hasattr(item, "reshape") else int(item)
-                for item in list(durs)
-            ]
+            cached = session.durations
+            if cached is None:
+                cached = []
+                session.durations = cached
+            total = len(durs)
+            if total < len(cached):
+                cached.clear()  # generate перезапустился и сбросил список
+            # Досчитываем только новые шаги: полный обход GPU-тензоров на каждый
+            # processed_samples/token_timeline давал квадратичную деградацию.
+            for index in range(len(cached), total):
+                item = durs[index]
+                if hasattr(item, "reshape"):
+                    cached.append(int(item.reshape(-1).tolist()[0]))
+                else:
+                    cached.append(int(item))
         except Exception:
             pass
 

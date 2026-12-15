@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import unittest
+from types import SimpleNamespace
 
 SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SERVER_DIR)
@@ -22,6 +23,7 @@ from asr import (  # noqa: E402
     PrefixDecoder,
     SessionConfig,
     SessionStateMachine,
+    TransformersAsrEngine,
     normalize_language,
 )
 from vad import (  # noqa: E402
@@ -263,6 +265,27 @@ class DecoderTests(unittest.TestCase):
         decoder.put([4])
         self.assertEqual(decoder.text, "w1 w2 w3 w4")
         self.assertEqual(decoder.snapshot_ids(), [1, 2, 3, 4])
+
+    def test_text_is_decoded_lazily_and_cached(self):
+        class CountingTokenizer(FakeTokenizer):
+            calls = 0
+
+            def decode(self, ids, skip_special_tokens=True):
+                CountingTokenizer.calls += 1
+                return super().decode(ids, skip_special_tokens)
+
+        decoder = PrefixDecoder(CountingTokenizer())
+        for value in range(100):
+            decoder.put([value])
+        self.assertEqual(CountingTokenizer.calls, 0)
+        text = decoder.text
+        self.assertEqual(CountingTokenizer.calls, 1)
+        self.assertEqual(decoder.text, text)
+        self.assertEqual(CountingTokenizer.calls, 1)
+        decoder.put([100])
+        self.assertEqual(CountingTokenizer.calls, 1)
+        self.assertTrue(decoder.text.endswith("w100"))
+        self.assertEqual(CountingTokenizer.calls, 2)
 
 
 class SessionTests(unittest.TestCase):
@@ -575,6 +598,39 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(finals[1]["turnId"], starts[1]["turnId"])
         self.assertNotEqual(finals[0]["turnId"], finals[1]["turnId"])
         self.assertEqual(finals[1]["language"], "ru-RU")
+
+
+class DurationSnapshotTests(unittest.TestCase):
+    def test_snapshot_reads_only_new_durations(self):
+        calls = {"n": 0}
+
+        class FakeDur:
+            def __init__(self, value):
+                self.value = value
+
+            def reshape(self, *_args):
+                calls["n"] += 1
+                return self
+
+            def tolist(self):
+                return [self.value]
+
+        model = SimpleNamespace(_step_durations=[FakeDur(1), FakeDur(0)])
+        engine = object.__new__(TransformersAsrEngine)
+        engine._model = model
+        session = SimpleNamespace(durations=None)
+        engine._snapshot_durations(session)
+        self.assertEqual(session.durations, [1, 0])
+        self.assertEqual(calls["n"], 2)
+        model._step_durations.append(FakeDur(1))
+        engine._snapshot_durations(session)
+        self.assertEqual(session.durations, [1, 0, 1])
+        self.assertEqual(calls["n"], 3)
+        # generate перезапустился — кэш сбрасывается и читает заново
+        model._step_durations = [FakeDur(0)]
+        engine._snapshot_durations(session)
+        self.assertEqual(session.durations, [0])
+        self.assertEqual(calls["n"], 4)
 
 
 class JsonLogTests(unittest.TestCase):
