@@ -16,6 +16,7 @@ import json
 import logging
 import multiprocessing as mp
 import os
+import sys
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -29,6 +30,25 @@ from asr import DEFAULT_MODEL, normalize_language
 from vad import VadConfig
 
 log = logging.getLogger("streaming-asr")
+
+
+def _configure_logging() -> None:
+    """Настроить handler для логов сервиса и воркеров (uvicorn root не трогает)."""
+    level_name = os.getenv("STREAMING_LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, logging.INFO)
+    if not any(getattr(h, "_streaming_asr", False) for h in log.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler._streaming_asr = True  # type: ignore[attr-defined]
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s.%(msecs)03d %(levelname)s [%(processName)s] %(message)s",
+            "%Y-%m-%d %H:%M:%S",
+        ))
+        log.addHandler(handler)
+    log.setLevel(level)
+    log.propagate = False
+
+
+_configure_logging()
 SAMPLE_RATE = 16_000
 MAX_FRAME_BYTES = SAMPLE_RATE * 2  # 1 с PCM16 — защита от гигантских фреймов
 
@@ -56,6 +76,9 @@ class Settings:
         default_factory=lambda: int(os.getenv("STREAMING_MAX_SESSIONS_PER_CONSUMER", "1"))
     )
     auth_token: str = field(default_factory=lambda: os.getenv("STREAMING_AUTH_TOKEN", ""))
+    log_text: bool = field(
+        default_factory=lambda: os.getenv("STREAMING_LOG_TEXT", "0").lower() in ("1", "true", "yes")
+    )
     consumers: dict[str, str] = field(default_factory=lambda: _load_consumers())
     vad: VadConfig = field(default_factory=lambda: VadConfig(
         threshold=float(os.getenv("VAD_THRESHOLD", "0.5")),
@@ -67,6 +90,24 @@ class Settings:
 
 
 settings = Settings()
+
+
+def _log_worker_event(worker_index: int, event: dict[str, Any]) -> None:
+    """Пишем каждое событие воркера с таймстемпом для привязки к моменту речи."""
+    payload = dict(event)
+    if not settings.log_text and isinstance(payload.get("text"), str):
+        payload["text"] = f"<{len(payload['text'])} chars>"
+    level = logging.INFO
+    if payload.get("type") == "error":
+        level = logging.ERROR
+    elif payload.get("type") in ("partial",):
+        level = logging.DEBUG if not settings.log_text else logging.INFO
+    log.log(
+        level,
+        "event worker=%s %s",
+        worker_index,
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -105,6 +146,10 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
         )
         engine.load()
         probability = SileroVadProbability()
+        log.info(
+            "worker ready model=%s vram=%s lookahead_ms=%s",
+            cfg["model"], engine.vram_bytes, engine.lookahead_ms,
+        )
         evt_conn.send({
             "type": "worker.ready",
             "model": cfg["model"],
@@ -132,18 +177,21 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
                     vad = EndpointingVad(probability, VadConfig(**cfg["vad"]))
                     engine.start(language)
                     state = SessionStateMachine(engine, vad, gen=int(msg.get("gen", 1)))
+                    log.info("worker command start gen=%s language=%s", msg.get("gen", 1), language)
                     evt_conn.send({"type": "session.started"})
                 elif command == "audio" and state is not None:
                     for event in state.on_audio(pcm16_to_float(msg["pcm"]), now_ms()):
                         evt_conn.send(event)
                     engine.ensure_healthy()
                 elif command == "flush" and state is not None:
+                    log.info("worker command flush gen=%s", state.gen)
                     for event in state.on_flush(now_ms()):
                         evt_conn.send(event)
                     engine.ensure_healthy()
                 elif command == "reset":
                     gen = int(msg.get("gen", 1))
                     language = normalize_language(msg.get("language", "auto"))
+                    log.info("worker command reset gen=%s language=%s", gen, language)
                     if state is None:
                         vad = EndpointingVad(probability, VadConfig(**cfg["vad"]))
                         engine.start(language)
@@ -156,11 +204,14 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any]) -> None:
                         for event in state.on_reset(gen, language):
                             evt_conn.send(event)
                 elif command == "stop":
+                    log.info("worker command stop gen=%s",
+                             getattr(state, "gen", None) if state is not None else None)
                     if state is not None:
                         state.on_close()
                         state = None
                     evt_conn.send({"type": "session.stopped"})
                 elif command == "shutdown":
+                    log.info("worker command shutdown")
                     if state is not None:
                         state.on_close()
                         state = None
@@ -196,6 +247,7 @@ class Worker:
         self.process = context.Process(
             target=_worker_main, args=(cmd_child, evt_child, cfg), daemon=True
         )
+        self.process.name = f"asr-worker-{index}"
         self.busy = False
         self.ready = False
         self.info: dict[str, Any] = {}
@@ -543,9 +595,11 @@ async def stream(websocket: WebSocket):
                 return
             kind = event.get("type")
             if kind in ("worker.ready", "worker.error", "session.started", "session.stopped"):
+                log.debug("worker internal event worker=%s %s", worker.index, event)
                 if kind == "session.stopped":
                     stop_event.set()
                 continue
+            _log_worker_event(worker.index, event)
             if kind == "speech.start":
                 speech_started = time.monotonic()
                 speech_ended = None
@@ -596,11 +650,13 @@ async def stream(websocket: WebSocket):
                 continue
             kind = control.get("type")
             if kind == "flush":
+                log.info("client command flush gen=%s", gen)
                 worker.send({"cmd": "flush"})
             elif kind == "reset":
                 gen = int(control.get("gen", gen + 1))
                 if "language" in control:
                     language = normalize_language(control.get("language"))
+                log.info("client command reset gen=%s language=%s", gen, language)
                 worker.send({"cmd": "reset", "gen": gen, "language": language})
 
     worker.send({"cmd": "start", "language": language, "gen": 1})
