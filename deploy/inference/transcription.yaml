@@ -1,4 +1,4 @@
-# Транскрибация Whisper-large-v3-turbo (faster-whisper) на NVIDIA CUDA. OpenAI-совместимый
+# Транскрибация Whisper-large-v3 (faster-whisper) на NVIDIA CUDA. OpenAI-совместимый
 # /v1/audio/transcriptions; LiteLLM проксирует его под alias transcribe.
 apiVersion: v1
 kind: Service
@@ -48,7 +48,7 @@ spec:
             - name: INFERENCE_ROLE
               value: transcription
             - name: TRANSCRIPTION_MODEL_ID
-              value: deepdml/faster-whisper-large-v3-turbo-ct2
+              value: Systran/faster-whisper-large-v3
             - name: TRANSCRIPTION_DEVICE
               value: cuda
             - name: TRANSCRIPTION_COMPUTE_TYPE
@@ -77,11 +77,11 @@ spec:
             limits:
               nvidia.com/gpu: "1"
               memory: 8Gi
-          # Первый старт: скачать готовую CT2-модель (~1.6GB), без конверсии.
+          # Первый старт: скачать готовую CT2-модель (~3.1GB), без конверсии.
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
-            failureThreshold: 120
+            failureThreshold: 180
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5

@@ -18,6 +18,21 @@ from audio import decode_audio
 
 MODEL_ID = os.environ.get("PARAKEET_MODEL_ID", "nvidia/parakeet-tdt-0.6b-v3")
 DEVICE = os.environ.get("PARAKEET_DEVICE", "cuda")
+DTYPE_NAME = os.environ.get("PARAKEET_DTYPE", "bfloat16").strip().lower()
+_TORCH_DTYPES = {
+    "bfloat16": torch.bfloat16,
+    "bf16": torch.bfloat16,
+    "float16": torch.float16,
+    "fp16": torch.float16,
+    "half": torch.float16,
+    "float32": torch.float32,
+    "fp32": torch.float32,
+}
+if DTYPE_NAME not in _TORCH_DTYPES:
+    raise SystemExit(
+        f"unknown PARAKEET_DTYPE={DTYPE_NAME!r} (bfloat16|float16|float32)"
+    )
+DTYPE = _TORCH_DTYPES[DTYPE_NAME]
 
 _model = None
 _lock = threading.Lock()
@@ -28,8 +43,17 @@ def load():
     import nemo.collections.asr as nemo_asr
 
     t0 = time.time()
-    _model = nemo_asr.models.ASRModel.from_pretrained(MODEL_ID).to(DEVICE).eval()
-    print(f"[parakeet] {MODEL_ID} on {DEVICE} ready in {time.time() - t0:.1f}s", flush=True)
+    # Сначала на CPU и в целевом dtype, затем на GPU: иначе from_pretrained по
+    # умолчанию поднимает fp32-копию на карте, и пик VRAM вдвое больше.
+    _model = nemo_asr.models.ASRModel.from_pretrained(
+        MODEL_ID, map_location=torch.device("cpu"),
+    )
+    _model = _model.to(dtype=DTYPE).to(DEVICE).eval()
+    print(
+        f"[parakeet] {MODEL_ID} on {DEVICE} dtype={DTYPE_NAME} "
+        f"ready in {time.time() - t0:.1f}s",
+        flush=True,
+    )
 
 
 @torch.no_grad()

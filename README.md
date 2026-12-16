@@ -59,8 +59,8 @@ TARGET=kind` удаляет kind-кластер).
 | Dify       | https://console.dify.llm.internal | — (port-forward)                  | admin при первом входе (см. примечание ниже)  |
 | Embeddings (e5-base) | https://embeddings.llm.internal/health | — (port-forward) | `intfloat/multilingual-e5-base` на CUDA, в LiteLLM alias `embed-e5-base` |
 | Embeddings (Qwen3) | https://qwen3.llm.internal/health | — (port-forward) | `Qwen3-Embedding-0.6B` на CUDA, в LiteLLM alias `embed-qwen3` |
-| Transcription (Whisper) | https://transcription.llm.internal/health | — (port-forward) | faster-whisper-large-v3-turbo (CT2) на CUDA, в LiteLLM alias `transcribe` |
-| Transcription (Parakeet) | https://transcription-parakeet.llm.internal/health | — (port-forward) | Parakeet-TDT-0.6B-v3 на CUDA, запасной, в LiteLLM alias `transcribe-parakeet` |
+| Transcription (Whisper) | https://transcription.llm.internal/health | — (port-forward) | faster-whisper-large-v3 (CT2) на CUDA, в LiteLLM alias `transcribe` |
+| Transcription (Parakeet) | https://transcription-parakeet.llm.internal/health | — (port-forward) | Parakeet-TDT-0.6B-v3 на CUDA (bf16), в LiteLLM alias `transcribe-parakeet` |
 | LID (VoxLingua107) | https://lid-voxlingua107.llm.internal/health | — (port-forward) | VoxLingua107 ECAPA-TDNN на CPU, `POST /v1/audio/language` |
 | Streaming ASR | wss://asr-stream.llm.internal/v1/stream | — (port-forward) | Nemotron-3.5-ASR-Streaming-0.6B на CUDA (transformers fp16) + Silero VAD; 2 сессии / 1 на потребителя, токен в Secret `inference/platform-asr` |
 | ClickHouse | https://clickhouse.llm.internal/play, native clickhouse.llm.internal:9000 | — (port-forward) | clickhouse, `make clickhouse-password` |
@@ -181,8 +181,8 @@ pgvector есть в каждой базе без `CREATE EXTENSION` (PostSync J
 (deepseek-v4-flash, thinking выключен), `smart` — deepseek-v4-pro с thinking и fallback на
 `fast`, `embed-e5-base` — локальные эмбеддинги (`intfloat/multilingual-e5-base` на CUDA,
 `deploy/inference`), `embed-qwen3` — второй эмбеддинг (`Qwen3-Embedding-0.6B` на CUDA,
-`deploy/inference`), `transcribe` — локальная транскрибация (faster-whisper-large-v3-turbo CT2
-на CUDA, `deploy/inference`), `transcribe-parakeet` — запасная (Parakeet-TDT-0.6B-v3 на CUDA).
+`deploy/inference`), `transcribe` — локальная транскрибация (faster-whisper-large-v3 CT2
+на CUDA, `deploy/inference`), `transcribe-parakeet` — Parakeet-TDT-0.6B-v3 на CUDA (bf16).
 Отдельный сервис LID (определение языка, VoxLingua107 ECAPA-TDNN на CPU, `deploy/inference`)
 в LiteLLM не подключён — доступ напрямую по `lid-voxlingua107.llm.internal` (`POST /v1/audio/language`).
 Streaming ASR (Nemotron-3.5-ASR-Streaming-0.6B на CUDA через transformers fp16 + Silero VAD,

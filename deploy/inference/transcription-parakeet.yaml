@@ -1,4 +1,5 @@
-# Транскрибация Parakeet-TDT-0.6B-v3 (NVIDIA NeMo) на CUDA — запасной сервис к Whisper.
+# Транскрибация Parakeet-TDT-0.6B-v3 (NVIDIA NeMo) на CUDA в bf16 — второй ASR-сервис
+# платформы (batch), наряду с Whisper.
 # OpenAI-совместимый /v1/audio/transcriptions; LiteLLM проксирует его под alias transcribe-parakeet.
 apiVersion: v1
 kind: Service
@@ -22,9 +23,7 @@ metadata:
   labels:
     app.kubernetes.io/name: transcription-parakeet
 spec:
-  # P3: Parakeet — запасной batch-сервис; на время streaming освобождает GPU-срез.
-  # Манифест сохраняется: вернуть replicas: 1 при необходимости.
-  replicas: 0
+  replicas: 1
   # Single-replica + extended resource (GPU): Recreate, чтобы не гонять два инстанса
   # параллельно (модель + NeMo грузятся в память/VRAM при старте).
   strategy:
@@ -53,6 +52,10 @@ spec:
               value: nvidia/parakeet-tdt-0.6b-v3
             - name: PARAKEET_DEVICE
               value: cuda
+            # bf16: веса ~1.2GB вместо ~2.4GB fp32; входит в те же 2 байта/параметр,
+            # но с диапазоном как у fp32 (без риска переполнений в TDT).
+            - name: PARAKEET_DTYPE
+              value: bfloat16
             # HF-кэш на PVC inference-cache: модель (.nemo ~1.2GB) качается один раз.
             - name: HF_HOME
               value: /cache/hf

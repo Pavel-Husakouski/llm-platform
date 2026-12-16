@@ -20,7 +20,7 @@
 | `dify`          | `dify`          | chart dify + `deploy/dify`, свои Postgres/Redis/Weaviate |
 | `embeddings`    | `inference`     | `deploy/inference`, e5-base на CUDA, alias `embed-e5-base` |
 | `device-plugins` | `inteldeviceplugins-system` | `deploy/device-plugins`, Intel GPU/NPU plugin'ы (`gpu.intel.com/i915`, `npu.intel.com/accel`) |
-| `inference`     | `inference`     | `deploy/inference`, Qwen3-Embedding-0.6B + whisper-large-v3-turbo CT2 + parakeet-tdt-0.6b-v3 на CUDA, LID VoxLingua107 на CPU; alias `embed-qwen3`/`transcribe`/`transcribe-parakeet` |
+| `inference`     | `inference`     | `deploy/inference`, Qwen3-Embedding-0.6B + whisper-large-v3 CT2 + parakeet-tdt-0.6b-v3 на CUDA, LID VoxLingua107 на CPU; alias `embed-qwen3`/`transcribe`/`transcribe-parakeet` |
 | `grafana`       | `monitoring`    | chart grafana (grafana-community)          |
 | `keycloak`      | `keycloak`      | `deploy/keycloak`, свой Postgres           |
 

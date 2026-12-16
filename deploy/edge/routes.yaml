@@ -234,7 +234,7 @@ spec:
           port: 80
 
 ---
-# --- Transcription (faster-whisper-large-v3-turbo CT2 на CUDA, deploy/inference) ---
+# --- Transcription (faster-whisper-large-v3 CT2 на CUDA, deploy/inference) ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -251,7 +251,7 @@ spec:
           port: 80
 
 ---
-# --- Transcription Parakeet (CUDA, запасной; deploy/inference) ---
+# --- Transcription Parakeet (CUDA, bf16; deploy/inference) ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:

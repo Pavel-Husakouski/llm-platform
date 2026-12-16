@@ -1,8 +1,8 @@
 # Serving-образ инференса на NVIDIA CUDA. Один образ, шесть ролей (INFERENCE_ROLE):
 #   embeddings     -> e5-base (torch CUDA)
 #   qwen3          -> Qwen3-Embedding-0.6B (torch CUDA)
-#   transcription  -> Whisper-large-v3-turbo (faster-whisper/CTranslate2 CUDA)
-#   parakeet       -> Parakeet-TDT-0.6B-v3 (NeMo CUDA)
+#   transcription  -> Whisper-large-v3 (faster-whisper/CTranslate2 CUDA)
+#   parakeet       -> Parakeet-TDT-0.6B-v3 (NeMo CUDA, bf16)
 #   lid            -> VoxLingua107 ECAPA-TDNN (onnxruntime CPU — вспомогательный, GPU не нужен)
 #   streaming      -> Nemotron-3.5-ASR-Streaming (transformers CUDA) + Silero VAD (CPU)
 # База nvidia/cuda несёт CUDA runtime + cuBLAS/cuDNN; torch ставим CUDA-сборкой (cu128).

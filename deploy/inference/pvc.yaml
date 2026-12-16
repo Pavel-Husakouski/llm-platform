@@ -1,5 +1,5 @@
 # Том инференса на StorageClass platform (переживает переустановку k3s).
-# cache — HF-кэш моделей (e5-base, whisper-large-v3-turbo + CT2-конверсия, parakeet .nemo, lid).
+# cache — HF-кэш моделей (e5-base, whisper-large-v3 + CT2-конверсия, parakeet .nemo, lid).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

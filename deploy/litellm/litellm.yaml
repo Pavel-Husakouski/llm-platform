@@ -85,18 +85,18 @@ data:
           mode: embedding
           input_cost_per_token: 0
           output_cost_per_token: 0
-      # Локальная транскрибация (faster-whisper-large-v3-turbo CT2 на CUDA, deploy/inference) под
+      # Локальная транскрибация (faster-whisper-large-v3 CT2 на CUDA, deploy/inference) под
       # alias transcribe: OpenAI-совместимый /v1/audio/transcriptions.
       - model_name: transcribe
         litellm_params:
-          model: openai/whisper-large-v3-turbo
+          model: openai/whisper-large-v3
           api_base: http://transcription.inference:80/v1
           api_key: sk-dummy
         model_info:
           mode: audio_transcription
           input_cost_per_token: 0
           output_cost_per_token: 0
-      # Запасная транскрибация Parakeet-TDT-0.6B-v3 (CUDA, deploy/inference) под alias
+      # Транскрибация Parakeet-TDT-0.6B-v3 (CUDA, bf16, deploy/inference) под alias
       # transcribe-parakeet: тот же OpenAI-совместимый /v1/audio/transcriptions. Смена модели
       # в приложении — правка model: transcribe <-> transcribe-parakeet.
       - model_name: transcribe-parakeet
@@ -167,7 +167,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "13"
+        config/revision: "14"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:
