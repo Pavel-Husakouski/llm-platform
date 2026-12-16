@@ -80,15 +80,20 @@ WebSocket и отдаёт промежуточный и финальный те�
 | Финализация | `{"type":"flush"}` |
 | Сброс | `{"type":"reset","gen":<n>}` |
 
+WS handshake: `Authorization: Bearer <token>` и опциональный `X-Correlation-Id: <cid>`
+(пишется в JSON-логи и не является секретом; при отсутствии — `null`).
+
 ### 5.3 Выход (сервис → потребитель)
 
 ```ts
 type StreamEvent =
   | { type: 'ready'; gen: number; engine: string; model: string; sampleRate: 16000 }
-  | { type: 'speech.start'; gen: number; utteranceId: number; t: number }
-  | { type: 'partial'; gen: number; utteranceId: number; text: string }
-  | { type: 'final'; gen: number; utteranceId: number; text: string; startMs: number; endMs: number }
-  | { type: 'speech.end'; gen: number; utteranceId: number; t: number }
+  | { type: 'speech.start'; gen: number; utteranceId: number; turnId: string; t: number }
+  | { type: 'partial'; gen: number; utteranceId: number; turnId: string; text: string }
+  | { type: 'final'; gen: number; utteranceId: number; turnId: string; text: string;
+      startMs: number; endMs: number; durationMs?: number; finalizeLatencyMs?: number;
+      deferred?: boolean; language?: string; forced?: boolean }
+  | { type: 'speech.end'; gen: number; utteranceId: number; turnId: string; t: number }
   | { type: 'error'; gen: number; code: string; message: string };
 ```
 
@@ -96,8 +101,11 @@ type StreamEvent =
 
 - `gen` — поколение; увеличивается по `reset`; потребитель отбрасывает события со старым `gen`.
 - `utteranceId` монотонно растёт в рамках соединения.
+- `turnId` — 32-hex (`uuid4().hex`), уникальный на фразу и реконнект, одинаковый у всех
+  событий фразы; аддитивное поле для корреляции с LLM/Langfuse и логами.
 - `partial` — не чаще 10 Гц и только при изменении текста; `text === ''` допустим (очистка).
 - `final` — ровно один раз на фразу; `text` может быть пустым (фраза отброшена).
+  `final` может прийти после `speech.start` следующей фразы (`deferred: true`).
 - `speech.start`/`speech.end` — для будущего barge-in; потребитель может игнорировать.
 - `error` не закрывает соединение; потребитель сам решает, переподключаться ли.
 - Ping/pong: сервис отвечает на WS ping автоматически; потребитель шлёт ping раз в ~20 с.
@@ -119,7 +127,7 @@ type StreamEvent =
 | Primary | **Nemotron-3.5-ASR-Streaming-0.6B**: 40 локалей, встроенный LID, cache-aware streaming 80–1120 мс, ~2–2.5 ГБ VRAM, OpenMDW-1.1 |
 | Опционально | **GigaAM-v4 RNN-T**: RU-first, 160/320/640 мс, MIT, ~1–1.5 ГБ; второй движок, если появятся RU-потребители |
 | Runtime | **transformers 5.27.1** (уже в образе): `AutoModelForRNNT` + `AutoProcessor`, `dtype=fp16`, `set_num_lookahead_tokens(6)` (560 мс). NeMo 3.0.0 — только offline; NeMo 26.06 — опция на будущее, отдельный образ не требуется. |
-| Декодирование | full-prefix decode: накапливать token ids и декодировать весь префикс; per-token streamer теряет пробелы. |
+| Декодирование | накапливать token ids; текст фразы декодировать по срезу токенов, полный префикс — лениво (кэшируется), чтобы не было O(n²) на длинных сессиях. |
 | Выбор | env `STREAMING_ENGINE=transformers|gigaam`; один движок на процесс-воркер |
 | Язык | `language=auto` (LID Nemotron) или подсказка `ru`/`en`/…; LID-тег `<xx-XX>` появляется только после ~1.5–2 с речи, на коротких фразах его не использовать |
 | Загрузка | один раз на процесс-воркер при старте; per-session — только состояние декодера/VAD |
@@ -163,8 +171,16 @@ IDLE ──speech.start──▶ SPEECH ──endpoint/flush──▶ FINALIZING
 - `final` по умолчанию = последняя partial-гипотеза; повторный декод фразы — опция (измерить).
 - ASR-состояние **не сбрасывается** на каждой паузе: continuous-стрим с VAD-сегментацией даёт
   лучший WER и более ранний first partial. Сброс — по `reset` потребителя или после тишины > 2 с.
-- Границы фраз задаёт VAD (`speech.start`/`speech.end`); `final` отправляется на endpoint, но
-  энкодерный кэш модели продолжает жить.
+- **Pause gating** (`STREAMING_PAUSE_GATING=1`, по умолчанию в манифесте): VAD слушает весь
+  поток, но в движок тишина не подаётся. На `speech.end` досыпается хвост нулей для lookahead,
+  на следующем `speech.start` возвращается pre-roll (`VAD_PRE_ROLL_MS`, 500 мс) из истории —
+  так очередь движка не растёт на длинных сессиях и не теряются короткие фразы.
+- **Idle reset** (`STREAMING_IDLE_RESET_MS=2000`): после `speech.end` + 2 с тишины (когда
+  `final` уже отдан, нет pending/deferred) движок перезапускает `generate` с тем же `language`;
+  это сбрасывает языковой контекст `language=auto`, чтобы короткие фразы после смены ru↔en не
+  декодировались в фонетике предыдущего языка. `utteranceId` при этом не сбрасывается.
+- Границы фраз задаёт VAD (`speech.start`/`speech.end`); `final` отправляется на endpoint, а
+  энкодерный кэш модели живёт до следующего idle reset/`reset`.
 
 ## 8. Мультипотребительскость и лимиты
 
@@ -195,11 +211,30 @@ internal-only не подходит, потому что api потребите�
 
 ## 10. Наблюдаемость
 
-- `GET /health` → `{status, engine, model, activeSessions, vramBytes}`.
+- `GET /health` → `{status, engine, model, workers, workersReady, activeSessions, vramBytes}`.
 - `GET /metrics` (Prometheus, опционально в v1): активные сессии, латентность partial/final,
   ошибки, VRAM, отказы по лимиту.
-- Логи: `sessionId`, `consumerId` (если auth), `engine`, `model`, `speechStartMs`,
-  `firstPartialMs`, `finalMs`, `textLength`, `errorCode`.
+- Логи — одна JSON-строка на событие (`service="streaming-asr"`, `ts`, `level`, `event`):
+  `session.open/ready/close` (`cid`, `consumerId`, `worker`, `language`, `remote`, `durationMs`,
+  `reason`, `closeCode`), `client.reset/flush`, `worker.start/reset/flush/stop`,
+  события фразы (`speech.start/partial/speech.end/final/error`: `cid`, `turnId`, `consumerId`,
+  `worker`, `gen`, `utteranceId`, `tMs`, `textLen`, `text` при `STREAMING_LOG_TEXT=1`, иначе
+  `<N chars>`, `language`, `backlogMs`, `processedMs`, `engineQueueChunks`; у `partial` —
+  `sinceSpeechStartMs/sinceLastPartialMs`; у `final` — `startMs/endMs/durationMs/
+  finalizeLatencyMs/forced/deferred`), `audio.gap/drop/summary`, `backpressure`,
+  `engine.resume/pause/idle_reset`. Токены и `Authorization` не логируются.
+- Поиск по `cid`/`turnId` (uvicorn access-логи не JSON, поэтому `fromjson? // empty`):
+
+  ```sh
+  kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+    | jq -R 'fromjson? // empty' | jq -c 'select(.cid=="<cid>")'
+  kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+    | jq -R 'fromjson? // empty' | jq -c 'select(.turnId=="<32hex>")'
+  ```
+
+- `transcription` пишет `transcription_request`/`transcription_error` (`cid`, `requestId`/
+  `turnId`, `traceId`, модель, байты, `audioMs/decodeMs/transcribeMs/totalMs`, язык, `textLen`,
+  `status`, ошибка; текста транскрипта нет).
 - Платформенный Prometheus уже есть; подключение — отдельный шаг.
 
 ## 11. Образ и выкат
@@ -229,6 +264,8 @@ offline, NeMo 26.06 — опция на будущее; отдельный об�
 - probes: startup 240×5 с (скачивание модели), readiness 30×5 с, liveness 4×15 с.
 - env: `INFERENCE_ROLE=streaming`, `STREAMING_MODEL`, `STREAMING_DTYPE=fp16`,
   `STREAMING_LOOKAHEAD=6`, `STREAMING_WORKERS=2`, `VAD_*`,
+  `STREAMING_PAUSE_GATING=1`, `STREAMING_IDLE_RESET_MS=2000`,
+  `STREAMING_LOG_LEVEL=INFO`, `STREAMING_LOG_TEXT=1` (временно, для отладки),
   `STREAMING_MAX_SESSIONS=2`, `STREAMING_MAX_SESSIONS_PER_CONSUMER=1`, `HF_HOME`.
 - volume: PVC `inference-cache` → `/cache`.
 

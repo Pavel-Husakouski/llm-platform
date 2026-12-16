@@ -133,6 +133,26 @@ kubectl --context llm-platform -n platform exec clickhouse-0 -- sh -c \
 корреляция ищется в логах `inference` по `cid`/`turnId`/`traceId` и в Langfuse/ClickHouse по
 `trace_id`/`session_id`.
 
+Логи `inference` — JSON-строки (`ts`, `service`, `event`, `cid`, `turnId`, `utteranceId`,
+`consumerId`, `worker`, `gen`, тайминги; у `streaming-asr` ещё `backlogMs/processedMs/
+engineQueueChunks`, `audio.gap/drop/summary`, `backpressure`, `engine.resume/pause/idle_reset`;
+у `transcription` — `requestId/turnId/traceId`, `audioMs/decodeMs/transcribeMs/totalMs`,
+`textLen/status` без текста). Рядом в поде есть не-JSON uvicorn access-логи, поэтому:
+
+```sh
+kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.cid=="<cid>")'
+kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.turnId=="<32hex>")'
+kubectl --context llm-platform -n inference logs deploy/transcription --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.cid=="<cid>")'
+```
+
+`STREAMING_LOG_TEXT=1` в `streaming-asr.yaml` сейчас включён для отладки (пишет текст событий;
+при `0` вместо текста `<N chars>`). `STREAMING_PAUSE_GATING=1` не подаёт тишину в движок (на
+`speech.end` досыпает хвост нулей, на `speech.start` возвращает pre-roll 500 мс), а
+`STREAMING_IDLE_RESET_MS=2000` сбрасывает языковой контекст движка после 2 с тишины.
+
 ## ClickHouse и Grafana
 
 ClickHouse — один на платформу, в namespace `platform` (общий data plane, рядом общий Postgres

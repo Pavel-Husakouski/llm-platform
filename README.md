@@ -191,6 +191,26 @@ Streaming ASR (Nemotron-3.5-ASR-Streaming-0.6B на CUDA через transformers
 (например, voice-demo) он копируется `scripts/tenant-asr.sh <name> [namespace]` в Secret
 `platform-asr` с ключами `ASR_TOKEN` и `ASR_URL` (значение токена не печатается).
 Контракт для потребителей — `STREAMING-ASR-CONTRACT.md`.
+
+Логи `streaming-asr` и `transcription` — JSON-строки (одна строка = событие): у `streaming-asr`
+есть `cid` (заголовок `X-Correlation-Id` на WS handshake), `turnId` (32 hex, платформенный id
+фразы), `utteranceId`, `gen`, `worker`, `backlogMs/processedMs` и тайминги; у `transcription` —
+`cid`, `requestId`/`turnId`, `traceId` (32-hex `X-Turn-Id` в ответе), тайминги и `textLen` без
+текста транскрипта. Поиск по сессии/фразе (uvicorn access-логи не JSON):
+
+```sh
+kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.cid=="<cid>")'
+kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.turnId=="<32hex>")'
+kubectl --context llm-platform -n inference logs deploy/transcription --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.cid=="<cid>")'
+```
+
+`STREAMING_LOG_TEXT=1` (сейчас включён в манифесте для отладки) добавляет текст в лог событий;
+`STREAMING_PAUSE_GATING=1` и `STREAMING_IDLE_RESET_MS=2000` отключают подачу тишины в движок с
+pre-roll на новой речи и сбрасывают языковой контекст движка после 2 с тишины.
+
 Ответы кэшируются в Redis (TTL 1 ч, на запрос кэш отключается флагом `cache_exact_enabled`).
 Тенанту: `make tenant ... MODELS=deepseek-flash,embed-e5-base` (или `smart,fast,embed-e5-base,embed-qwen3,transcribe`);
 virtual key для приложений вне кластера — `make tenant-key NAME=<name>`.

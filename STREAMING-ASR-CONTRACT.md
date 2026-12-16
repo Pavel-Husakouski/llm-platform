@@ -40,8 +40,20 @@ Query-параметры:
 | `language` | `ru`, `auto` или локаль (`ru-RU`, `en-US`, …); по умолчанию `auto` |
 | `sampleRate` | только `16000`; иное → `ASR_BAD_FORMAT` и закрытие |
 
+Заголовки WS handshake:
+
+| Заголовок | Значение |
+|---|---|
+| `Authorization` | `Bearer $ASR_TOKEN` (см. §1) |
+| `X-Correlation-Id` | опционально: UUID/строка сессии потребителя (`cid`) для логов и поиска; не секрет |
+
+`X-Correlation-Id` сохраняется на всём соединении (и при реконнекте с тем же `cid`) и попадает
+в JSON-логи сервиса вместе с `turnId`/`utteranceId`. Если заголовка нет — в логах `null`.
+
 Рекомендация для voice-demo: `language=ru` — не ждать LID-тег. `auto` имеет смысл для
-смешанного трафика; тег `<xx-XX>` появляется только после ~1.5–2 с речи.
+смешанного трафика; тег `<xx-XX>` появляется только после ~1.5–2 с речи. После долгой паузы
+(>2 с) движок сбрасывает языковой контекст, поэтому короткие фразы после смены языка не
+«залипают» на предыдущем.
 
 ## 3. Вход
 
@@ -69,11 +81,13 @@ Binary-фреймы: **PCM signed 16-bit little-endian, 16 кГц, mono**.
 ```ts
 type StreamEvent =
   | { type: 'ready'; gen: number; engine: string; model: string; sampleRate: 16000 }
-  | { type: 'speech.start'; gen: number; utteranceId: number; t: number }
-  | { type: 'partial'; gen: number; utteranceId: number; text: string }
-  | { type: 'final'; gen: number; utteranceId: number; text: string;
-      startMs: number; endMs: number; language?: string; forced?: boolean }
-  | { type: 'speech.end'; gen: number; utteranceId: number; t: number }
+  | { type: 'speech.start'; gen: number; utteranceId: number; turnId: string; t: number; tMs?: number }
+  | { type: 'partial'; gen: number; utteranceId: number; turnId: string; text: string;
+      tMs?: number; sinceSpeechStartMs?: number; sinceLastPartialMs?: number }
+  | { type: 'final'; gen: number; utteranceId: number; turnId: string; text: string;
+      startMs: number; endMs: number; durationMs?: number; tMs?: number;
+      finalizeLatencyMs?: number; deferred?: boolean; language?: string; forced?: boolean }
+  | { type: 'speech.end'; gen: number; utteranceId: number; turnId: string; t: number; tMs?: number }
   | { type: 'error'; gen: number; code: string; message: string };
 ```
 
@@ -81,12 +95,17 @@ type StreamEvent =
 
 - `ready` — первое событие; `gen` начинается с 1.
 - `utteranceId` монотонно растёт в рамках соединения; после `reset` не сбрасывается.
+- `turnId` (аддитивное поле) — 32 hex (`uuid4().hex`), уникальный на фразу и на реконнект;
+  один и тот же у `speech.start/partial/speech.end/final` одной фразы. Можно использовать как
+  `trace_id` в LLM/Langfuse и для поиска в логах. `utteranceId`/`gen` остаются для совместимости.
 - `partial` — не чаще 10 Гц и только при изменении текста; `text === ''` допустим.
 - `final` — ровно один раз на фразу. `text` может быть пустым (фраза короче 250 мс).
-  `startMs`/`endMs` — миллисекунды от начала сессии.
+  `startMs`/`endMs` — миллисекунды от начала сессии; `durationMs`/`tMs`/`finalizeLatencyMs`/
+  `deferred` — аддитивная телеметрия, можно игнорировать.
 - `speech.start`/`speech.end` — для barge-in; `t` — секунды от начала сессии.
 - `speech.start` новой фразы приходит сразу (для barge-in); `final` предыдущей может прийти
-  немного позже него — ориентируйтесь на `utteranceId`, а не на порядок событий.
+  немного позже него (в том числе `deferred: true` — ждали, пока движок догонит аудио фразы) —
+  ориентируйтесь на `utteranceId`/`turnId`, а не на порядок событий.
 - `language` (аддитивное) — LID-тег текущей фразы, если модель успела его выдать
   (обычно после 1.5–2 с речи).
 - `forced: true` — сработал максимум длины фразы (30 с).
@@ -141,6 +160,33 @@ Backoff: 0.5 → 1 → 2 → 4 → 8 с, максимум 10 с, jitter ±20 %; 
   отладки (в `streaming-asr.yaml` сейчас включён временно).
 - Потребитель не должен логировать токен и текст без явного согласия пользователя.
 
+### 8.1 JSON-логи и поиск
+
+Каждое событие сервиса — отдельная JSON-строка (`ts` wall ISO с мс, `service="streaming-asr"`,
+`level`, `event`, `cid`, `turnId`, `consumerId`, `worker`, `gen`, `utteranceId`, тайминги,
+`textLen`; `text` — только при `STREAMING_LOG_TEXT=1`, иначе `<N chars>`). События:
+`session.open/ready/close`, `client.reset/flush`, `worker.*`, события фразы
+(`speech.start/partial/speech.end/final/error`), `audio.gap/drop/summary`, `backpressure`,
+`engine.resume/pause/idle_reset`. В поде рядом есть обычные uvicorn access-логи (не JSON),
+поэтому фильтровать через `jq -R 'fromjson? // empty'`:
+
+```sh
+# все события сессии по cid
+kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.cid=="<cid>")'
+
+# конкретная фраза по turnId
+kubectl --context llm-platform -n inference logs deploy/streaming-asr --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.turnId=="<32hex>")'
+
+# HTTP transcription: cid/turnId/traceId (X-Turn-Id)
+kubectl --context llm-platform -n inference logs deploy/transcription --timestamps \
+  | jq -R 'fromjson? // empty' | jq -c 'select(.cid=="<cid>")'
+```
+
+Токены/`Authorization` в логи не попадают. `traceId` в логах `transcription` — 32-hex
+`X-Turn-Id`, совпадающий с `traceparent`/`metadata.trace_id` в Langfuse.
+
 ## 9. Качество и SLO
 
 - SLO: first partial p50 ≤900 мс / p95 ≤1.2 с; final p50 ≤900 мс / p95 ≤1.0 с (P5: 876/1102,
@@ -180,7 +226,8 @@ async def main(pcm_frames):
 
 - Версия в пути: `/v1/stream`. Ломающие изменения — `/v2`, `/v1` не меняется.
 - Новые поля/события — только аддитивно; потребитель обязан их игнорировать.
-- `language`/`forced` в `final` — аддитивные поля, можно не использовать.
+- `language`/`forced` в `final`, `turnId` во всех событиях фразы и телеметрия
+  (`tMs/durationMs/finalizeLatencyMs/deferred`) — аддитивные поля, можно не использовать.
 
 ## 12. Не-цели сервиса
 
