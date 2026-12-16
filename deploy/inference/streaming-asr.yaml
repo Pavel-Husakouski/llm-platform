@@ -45,7 +45,7 @@ spec:
         fsGroup: 1001
       containers:
         - name: streaming-asr
-          image: llm-inference:8bdfaf5
+          image: llm-inference:aec5f59
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
