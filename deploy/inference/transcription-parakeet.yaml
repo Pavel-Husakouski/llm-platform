@@ -43,7 +43,7 @@ spec:
         fsGroup: 1001
       containers:
         - name: transcription-parakeet
-          image: llm-inference:latest
+          image: llm-inference:1e06b40
           imagePullPolicy: IfNotPresent
           env:
             - name: INFERENCE_ROLE
