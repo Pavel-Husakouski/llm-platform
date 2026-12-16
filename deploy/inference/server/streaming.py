@@ -79,6 +79,10 @@ class Settings:
     send_backpressure_ms: float = field(
         default_factory=lambda: float(os.getenv("STREAMING_SEND_BACKPRESSURE_MS", "100"))
     )
+    pause_gating: bool = field(
+        default_factory=lambda: os.getenv("STREAMING_PAUSE_GATING", "1").lower() in ("1", "true", "yes")
+    )
+    idle_reset_ms: int = field(default_factory=lambda: int(os.getenv("STREAMING_IDLE_RESET_MS", "2000")))
     consumers: dict[str, str] = field(default_factory=lambda: _load_consumers())
     vad: VadConfig = field(default_factory=lambda: VadConfig(
         threshold=float(os.getenv("VAD_THRESHOLD", "0.5")),
@@ -162,9 +166,22 @@ def _send_state_events(evt_conn, state, events: list[dict[str, Any]]) -> None:
         evt_conn.send(payload)
 
 
+def _drain_lifecycle(state, worker_index: int, session_cid: str | None) -> None:
+    if state is None:
+        return
+    drain = getattr(state, "drain_lifecycle", None)
+    if not callable(drain):
+        return
+    for item in drain():
+        fields = dict(item)
+        event = fields.pop("event")
+        level = "ERROR" if event.endswith("error") else "INFO"
+        _emit_log(event, level, worker=worker_index, cid=session_cid, monoMs=now_ms(), **fields)
+
+
 def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any], worker_index: int) -> None:
     try:
-        from asr import SessionStateMachine, TransformersAsrEngine
+        from asr import SessionConfig, SessionStateMachine, TransformersAsrEngine
         from vad import EndpointingVad, SileroVadProbability
 
         engine = TransformersAsrEngine(
@@ -191,6 +208,15 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any], worker_index: int) -> 
             pass
         return
 
+    def make_state(gen: int, language: str, make_vad=None):
+        vad = make_vad() if make_vad is not None else EndpointingVad(probability, VadConfig(**cfg["vad"]))
+        config = SessionConfig(
+            pause_gating=bool(cfg.get("pause_gating", True)),
+            pre_roll_ms=int(cfg.get("pre_roll_ms", 0)),
+            idle_reset_ms=int(cfg.get("idle_reset_ms", 2000)),
+        )
+        return SessionStateMachine(engine, vad, gen=gen, config=config, language=language)
+
     state: SessionStateMachine | None = None
     session_cid: str | None = None
     try:
@@ -205,25 +231,26 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any], worker_index: int) -> 
                     session_cid = jsonlog.normalize_id(msg.get("cid"))
                     language = normalize_language(msg.get("language", "auto"))
                     gen = int(msg.get("gen", 1))
-                    vad = EndpointingVad(probability, VadConfig(**cfg["vad"]))
                     engine.start(language)
-                    state = SessionStateMachine(engine, vad, gen=gen)
+                    state = make_state(gen, language)
                     _emit_log(
                         "worker.start", worker=worker_index, cid=session_cid,
                         gen=gen, language=language, monoMs=now_ms(),
                     )
                     evt_conn.send({"type": "session.started"})
                 elif command == "audio" and state is not None:
-                    _send_state_events(
-                        evt_conn, state, state.on_audio(pcm16_to_float(msg["pcm"]), now_ms())
-                    )
+                    events = state.on_audio(pcm16_to_float(msg["pcm"]), now_ms())
+                    _send_state_events(evt_conn, state, events)
+                    _drain_lifecycle(state, worker_index, session_cid)
                     engine.ensure_healthy()
                 elif command == "flush" and state is not None:
                     _emit_log(
                         "worker.flush", worker=worker_index, cid=session_cid,
                         gen=state.gen, monoMs=now_ms(),
                     )
-                    _send_state_events(evt_conn, state, state.on_flush(now_ms()))
+                    events = state.on_flush(now_ms())
+                    _send_state_events(evt_conn, state, events)
+                    _drain_lifecycle(state, worker_index, session_cid)
                     engine.ensure_healthy()
                 elif command == "reset":
                     gen = int(msg.get("gen", 1))
@@ -235,16 +262,17 @@ def _worker_main(cmd_conn, evt_conn, cfg: dict[str, Any], worker_index: int) -> 
                         gen=gen, language=language, monoMs=now_ms(),
                     )
                     if state is None:
-                        vad = EndpointingVad(probability, VadConfig(**cfg["vad"]))
                         engine.start(language)
-                        state = SessionStateMachine(engine, vad, gen=gen)
+                        state = make_state(gen, language)
                         ready = {
                             "type": "ready", "gen": gen, "engine": "transformers",
                             "model": cfg["model"], "sampleRate": 16000,
                         }
                         _send_state_events(evt_conn, state, [ready])
                     else:
-                        _send_state_events(evt_conn, state, state.on_reset(gen, language))
+                        events = state.on_reset(gen, language)
+                        _send_state_events(evt_conn, state, events)
+                        _drain_lifecycle(state, worker_index, session_cid)
                 elif command == "stop":
                     _emit_log(
                         "worker.stop", worker=worker_index, cid=session_cid,
@@ -540,6 +568,9 @@ async def lifespan(app: FastAPI):
         "dtype": settings.dtype,
         "lookahead": settings.lookahead,
         "vad": asdict(settings.vad),
+        "pause_gating": settings.pause_gating,
+        "pre_roll_ms": settings.vad.pre_roll_ms,
+        "idle_reset_ms": settings.idle_reset_ms,
     }
     candidate = WorkerPool(settings.workers, cfg)
     loop = asyncio.get_running_loop()

@@ -187,6 +187,45 @@ class DelayedEngine:
         self.start(language or "")
 
 
+class GatingEngine(FakeEngine):
+    """Движок для тестов pause gating: считает реально поданные сэмплы."""
+
+    def __init__(self, pause_pad=100):
+        super().__init__()
+        self.pause_pad = pause_pad
+        self.fed_lengths: list[int] = []
+        self.total_fed = 0
+        self.pad_calls = 0
+        self.reset_calls: list[str | None] = []
+
+    def start(self, language):
+        super().start(language)
+        self.total_fed = 0
+        self.fed_lengths = []
+
+    def feed(self, samples):
+        self.total_fed += len(samples)
+        self.fed_lengths.append(len(samples))
+        super().feed(samples)
+
+    @property
+    def processed_samples(self):
+        return self.total_fed
+
+    def pad_flush(self):
+        self.pad_calls += 1
+        self.total_fed += self.pause_pad
+        return self.pause_pad
+
+    def reset(self, language=None):
+        self.reset_calls.append(language)
+        self.start(language)
+        self.started += 1
+
+    def token_timeline(self):
+        return []
+
+
 class FakeVad:
     def __init__(self, script):
         self.script = script
@@ -709,6 +748,112 @@ class JsonLogTests(unittest.TestCase):
         self.assertEqual(jsonlog.normalize_id("  abc "), "abc")
         self.assertIsNone(jsonlog.normalize_id("   "))
         self.assertIsNone(jsonlog.normalize_id(None))
+
+
+class PauseGatingTests(unittest.TestCase):
+    def make_session(self, script, *, pre_roll_ms=50, idle_reset_ms=5000, pause_pad=100):
+        engine = GatingEngine(pause_pad=pause_pad)
+        engine.start("auto")
+        vad = FakeVad(script)
+        config = SessionConfig(
+            finalize_delay_ms=10,
+            engine_wait_ms=100,
+            partial_interval_ms=10_000,
+            pause_gating=True,
+            pre_roll_ms=pre_roll_ms,
+            idle_reset_ms=idle_reset_ms,
+        )
+        session = SessionStateMachine(
+            engine, vad, gen=1, config=config, language="auto",
+        )
+        return session, engine
+
+    def test_skips_silence_replays_pre_roll_and_keeps_mapping(self):
+        script = [
+            [],                    # 0..1600: тишина до речи — не кормим
+            [SpeechStart(1600)],   # 1600..3200: старт речи
+            [SpeechEnd(3200)],     # 3200..4800: конец речи
+            [], [], [], [], [], [], [],  # пауза: не кормим
+            [SpeechStart(16000)],  # 16000..17600: новая речь после паузы
+        ]
+        session, engine = self.make_session(script, pre_roll_ms=50)
+        events: list[dict] = []
+        pause_pad = 100
+        fed_at_pause = 2400 + 1600 + pause_pad
+        for index in range(len(script)):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 100))
+            if index == 2:
+                self.assertEqual(engine.total_fed, fed_at_pause)
+
+        # 0-й чанк не ушёл; на speech.start ушёл pre-roll 800 + чанк 1600 = 2400
+        self.assertEqual(engine.fed_lengths[0], 2400)
+        self.assertEqual(engine.fed_lengths[1], 1600)  # чанк с speech.end
+        self.assertEqual(engine.total_fed, fed_at_pause + 2400)
+        self.assertEqual(engine.pad_calls, 1)
+        # пауза (7 чанков) в движок не попала
+        self.assertEqual(len(engine.fed_lengths), 3)  # resume + active + следующий resume
+        # второй resume: pre-roll 800 + чанк 1600
+        self.assertEqual(engine.fed_lengths[2], 2400)
+
+        starts = [e for e in events if e["type"] == "speech.start"]
+        ends = [e for e in events if e["type"] == "speech.end"]
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(len(ends), 1)
+        # speech.start(1600) попал в движок на позицию 800 (после 800 pre-roll)
+        self.assertEqual(session.utterances[0].start_engine, 800)
+        self.assertEqual(session.utterances[0].end_engine, 2400)
+        # вторая речь: 800 pre-roll → start_engine = fed_at_pause + 800
+        self.assertEqual(session.utterances[1].start_engine, fed_at_pause + 800)
+        lifecycle = session.drain_lifecycle()
+        self.assertEqual(
+            [item["event"] for item in lifecycle],
+            ["engine.resume", "engine.pause", "engine.resume"],
+        )
+        self.assertEqual(lifecycle[1]["padSamples"], pause_pad)
+
+    def test_idle_reset_only_after_final_and_threshold(self):
+        script = [
+            [SpeechStart(0)],
+            [SpeechEnd(1600)],
+            [],  # тишина 1600
+            [],  # тишина 3200
+            [],  # тишина 4800 >= idle_reset 300ms
+            [SpeechStart(6400)],
+        ]
+        session, engine = self.make_session(script, pre_roll_ms=0, idle_reset_ms=300)
+        events: list[dict] = []
+        for index in range(len(script)):
+            events.extend(session.on_audio([0.0] * 1600, now_ms=index * 100))
+            if index == 2:
+                # после 2 чанков тишины reset ещё не должен сработать
+                self.assertEqual(engine.reset_calls, [])
+
+        self.assertEqual(engine.reset_calls, ["auto"])
+        self.assertGreaterEqual(engine.started, 2)
+        finals = [e for e in events if e["type"] == "final"]
+        self.assertEqual(len(finals), 1)
+        starts = [e for e in events if e["type"] == "speech.start"]
+        self.assertEqual([e["utteranceId"] for e in starts], [1, 2])
+        # после reset нумерация utteranceId продолжается, движок начат заново
+        self.assertEqual(session.utterances[-1].id, 2)
+        self.assertEqual(session.utterances[-1].start_engine, 0)
+        lifecycle = session.drain_lifecycle()
+        events_names = [item["event"] for item in lifecycle]
+        self.assertIn("engine.idle_reset", events_names)
+        reset_item = next(item for item in lifecycle if item["event"] == "engine.idle_reset")
+        self.assertEqual(reset_item["language"], "auto")
+        self.assertGreaterEqual(reset_item["idleMs"], 300.0)
+
+    def test_no_idle_reset_while_speech_continues(self):
+        script = [
+            [SpeechStart(0)],
+            [], [], [], [], [],  # длинная речь > idle_reset
+            [SpeechEnd(9600)],
+        ]
+        session, engine = self.make_session(script, pre_roll_ms=0, idle_reset_ms=200)
+        for index in range(len(script)):
+            session.on_audio([0.0] * 1600, now_ms=index * 100)
+        self.assertEqual(engine.reset_calls, [])
 
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi не установлен локально")

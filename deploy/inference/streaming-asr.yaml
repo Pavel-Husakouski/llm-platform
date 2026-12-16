@@ -70,6 +70,12 @@ spec:
               value: INFO
             - name: STREAMING_LOG_TEXT
               value: "1"
+            # Pause gating: не кормить движок тишиной, досыпать хвост нулей
+            # и сбрасывать сессию движка после тихой паузы (SPEC §7).
+            - name: STREAMING_PAUSE_GATING
+              value: "1"
+            - name: STREAMING_IDLE_RESET_MS
+              value: "2000"
             - name: STREAMING_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:

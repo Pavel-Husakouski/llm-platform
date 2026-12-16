@@ -534,6 +534,13 @@ class SessionConfig:
     engine_wait_ms: int = 1500
     # Таймаут ожидания догнанного аудио при flush
     flush_timeout_ms: int = 3000
+    # Режим пауз: не кормить движок тишиной, досыпать хвост нулей на SpeechEnd,
+    # возвращать pre-roll перед новой речью и сбрасывать движок после долгой тишины.
+    # По умолчанию выключен, чтобы не менять поведение старых unit-тестов/вызовов;
+    # worker включает его явно.
+    pause_gating: bool = False
+    pre_roll_ms: int = 0
+    idle_reset_ms: int = 2000
 
 
 @dataclass
@@ -558,10 +565,12 @@ class SessionStateMachine:
     """
 
     def __init__(self, engine: StreamingAsrEngine, vad: EndpointingVad,
-                 gen: int = 1, config: SessionConfig | None = None):
+                 gen: int = 1, config: SessionConfig | None = None,
+                 language: str | None = None):
         self.engine = engine
         self.vad = vad
         self.gen = gen
+        self.language = language
         self.cfg = config or SessionConfig()
         self.utterance_id = 0
         self.in_speech = False
@@ -574,8 +583,85 @@ class SessionStateMachine:
         self.last_partial_at = 0
         self.last_partial_text = ""
         self.stream_samples = 0
-        self.pad_samples = 0  # сэмплы нулей, добавленные в движок на flush
+        self.pad_samples = 0  # сэмплы нулей, добавленные в движок на flush (legacy)
+        self.engine_fed_samples = 0  # всего сэмплов подано в движок (вкл. паддинг/pre-roll)
         self.finalized_id = 0
+        # --- pause gating (pause_gating=True) ---
+        self.engine_active = False
+        self.segment_start_session: int | None = None
+        self.segment_start_engine: int | None = None
+        self.history: list[float] = []
+        self.history_start = 0
+        self.history_limit = max(self._pre_roll_samples() + SAMPLE_RATE, SAMPLE_RATE * 2)
+        self.idle_samples = 0
+        self.need_idle_reset = False
+        self.lifecycle: list[dict] = []
+
+    def _pre_roll_samples(self) -> int:
+        return max(0, int(self.cfg.pre_roll_ms * SAMPLE_RATE / 1000.0))
+
+    def _record_lifecycle(self, event: str, **fields) -> None:
+        self.lifecycle.append({"event": event, **fields})
+
+    def drain_lifecycle(self) -> list[dict]:
+        items, self.lifecycle = self.lifecycle, []
+        return items
+
+    def _feed_engine(self, samples: Sequence[float]) -> None:
+        if not samples:
+            return
+        self.engine.feed(samples)
+        self.engine_fed_samples += len(samples)
+
+    def _session_to_engine(self, sample: int) -> int:
+        """Перевести sample из session-таймлайна в audio-таймлайн движка.
+
+        При pause gating между фразами в движок не идут пропущенная тишина и
+        добавленные нули, поэтому глобального offset недостаточно — маппинг
+        линейный внутри текущего активного сегмента.
+        """
+        if self.segment_start_session is not None and self.segment_start_engine is not None:
+            return self.segment_start_engine + (sample - self.segment_start_session)
+        return sample + self.pad_samples
+
+    def _append_history(self, samples: Sequence[float]) -> None:
+        self.history.extend(samples)
+        overflow = len(self.history) - self.history_limit
+        if overflow > 0:
+            del self.history[:overflow]
+            self.history_start += overflow
+
+    def _pad_engine_on_pause(self) -> int:
+        pad_fn = getattr(self.engine, "pad_flush", None)
+        pad = 0
+        if callable(pad_fn):
+            pad = max(0, int(pad_fn() or 0))
+        self.engine_fed_samples += pad
+        return pad
+
+    def _idle_reset(self) -> None:
+        idle_ms = round(self.idle_samples * 1000.0 / SAMPLE_RATE, 1)
+        self._record_lifecycle(
+            "engine.idle_reset", gen=self.gen, idleMs=idle_ms,
+            language=self.language,
+        )
+        try:
+            self.engine.reset(self.language)
+        except Exception as exc:
+            self._record_lifecycle("engine.reset_error", gen=self.gen, error=str(exc))
+        self.engine_fed_samples = 0
+        self.pad_samples = 0
+        self.engine_active = False
+        self.segment_start_session = None
+        self.segment_start_engine = None
+        self.utterances = []
+        self.pending_final = None
+        self.deferred = []
+        self.current = None
+        self.in_speech = False
+        self.last_partial_text = ""
+        self.idle_samples = 0
+        self.need_idle_reset = False
 
     # -- срезы токенов ----------------------------------------------------
     def _tolerance(self) -> int:
@@ -701,7 +787,7 @@ class SessionStateMachine:
         processed = getattr(self.engine, "processed_samples", None)
         if isinstance(processed, int):
             out["processedMs"] = round(processed / 16.0, 1)
-            fed = self.stream_samples + self.pad_samples
+            fed = self.engine_fed_samples
             out["backlogMs"] = round(max(0, fed - processed) / 16.0, 1)
         else:
             out["processedMs"] = None
@@ -728,12 +814,53 @@ class SessionStateMachine:
 
     def on_audio(self, samples: Sequence[float], now_ms: int) -> list[dict]:
         events: list[dict] = []
-        self.stream_samples += len(samples)
-        self.engine.feed(samples)
+        chunk_start = self.stream_samples
+        chunk_len = len(samples)
+        self.stream_samples = chunk_start + chunk_len
+        chunk_end = self.stream_samples
 
-        for event in self.vad.feed(samples):
+        if self.cfg.pause_gating:
+            self._append_history(samples)
+            vad_events = list(self.vad.feed(samples))
+            fed_this_chunk = False
+            speech_starts = [e for e in vad_events if isinstance(e, SpeechStart)]
+            if not self.engine_active and speech_starts:
+                # Возобновляем подачу с pre-roll из истории, чтобы не потерять
+                # первый слог после паузы.
+                pre = self._pre_roll_samples()
+                feed_start = min(chunk_start, speech_starts[0].sample - pre)
+                feed_start = max(self.history_start, max(0, feed_start))
+                rel0 = feed_start - self.history_start
+                rel1 = chunk_end - self.history_start
+                feed_samples = self.history[rel0:rel1]
+                engine_start = self.engine_fed_samples
+                self._feed_engine(feed_samples)
+                self.segment_start_session = feed_start
+                self.segment_start_engine = engine_start
+                self.engine_active = True
+                fed_this_chunk = True
+                self._record_lifecycle(
+                    "engine.resume", gen=self.gen, feedSamples=len(feed_samples),
+                    preRollSamples=max(0, chunk_start - feed_start),
+                )
+            elif self.engine_active and not fed_this_chunk:
+                self._feed_engine(samples)
+                fed_this_chunk = True
+            # paused and no speech.start: silence is not fed to the engine
+        else:
+            vad_events = list(self.vad.feed(samples))
+
+        engine_mapping = self.cfg.pause_gating
+        if not engine_mapping:
+            self._feed_engine(samples)
+
+        speech_ended = False
+        for event in vad_events:
             if isinstance(event, SpeechStart):
-                engine_start = event.sample + self.pad_samples
+                engine_start = (
+                    self._session_to_engine(event.sample)
+                    if engine_mapping else event.sample + self.pad_samples
+                )
                 # Если предыдущая фраза ещё ждёт finalize, новый speech.start не должен
                 # съедать её final: откладываем её до момента, когда движок догонит
                 # её аудио, но speech.start новой фразы (barge-in) отдаём сразу.
@@ -752,6 +879,7 @@ class SessionStateMachine:
                 self.utterances.append(self.current)
                 self.pending_final = None
                 self.last_partial_text = ""
+                self.idle_samples = 0
                 events.append({
                     "type": "speech.start", "gen": self.gen,
                     "utteranceId": self.utterance_id,
@@ -764,11 +892,16 @@ class SessionStateMachine:
                 self.in_speech = False
                 if ut is not None:
                     ut.end_session = event.sample
-                    ut.end_engine = event.sample + self.pad_samples
+                    ut.end_engine = (
+                        self._session_to_engine(event.sample)
+                        if engine_mapping else event.sample + self.pad_samples
+                    )
                     ut.forced = event.forced
                     ut.pending_at_ms = now_ms
                     self.pending_final = ut
                     self.current = None
+                    self.need_idle_reset = True
+                    speech_ended = True
                     events.append({
                         "type": "speech.end", "gen": self.gen,
                         "utteranceId": ut.id,
@@ -776,6 +909,16 @@ class SessionStateMachine:
                         "t": round(event.sample / SAMPLE_RATE, 3),
                         "tMs": round(event.sample / 16.0, 1),
                     })
+
+        if self.cfg.pause_gating and speech_ended and self.engine_active:
+            pad = self._pad_engine_on_pause()
+            self._record_lifecycle(
+                "engine.pause", gen=self.gen, padSamples=pad,
+                backlogMs=self.telemetry().get("backlogMs"),
+            )
+            self.engine_active = False
+            self.segment_start_session = None
+            self.segment_start_engine = None
 
         self._emit_deferred(events, now_ms)
 
@@ -813,6 +956,17 @@ class SessionStateMachine:
                 events.extend(self._finalize(ut, now_ms=now_ms))
             elif waited >= self.cfg.finalize_delay_ms and self._caught_up(ut):
                 events.extend(self._finalize(ut, now_ms=now_ms))
+
+        if self.cfg.pause_gating:
+            if not self.in_speech:
+                self.idle_samples += chunk_len
+            else:
+                self.idle_samples = 0
+            idle_threshold = int(self.cfg.idle_reset_ms * SAMPLE_RATE / 1000.0)
+            if (self.need_idle_reset and not self.in_speech and self.current is None
+                    and self.pending_final is None and not self.deferred
+                    and self.idle_samples >= idle_threshold):
+                self._idle_reset()
         return events
 
     def on_flush(self, now_ms: int) -> list[dict]:
@@ -825,7 +979,10 @@ class SessionStateMachine:
         ut = self.pending_final or self.current
         if ut is not None and self.in_speech and self.current is ut:
             ut.end_session = self.stream_samples
-            ut.end_engine = self.stream_samples + self.pad_samples
+            if self.cfg.pause_gating and self.segment_start_session is not None:
+                ut.end_engine = self._session_to_engine(self.stream_samples)
+            else:
+                ut.end_engine = self.stream_samples + self.pad_samples
 
         targets = [u.end_engine for u, _ in self.deferred if u.end_engine is not None]
         if ut is not None and ut.end_engine is not None:
@@ -834,10 +991,16 @@ class SessionStateMachine:
             return []
 
         # Досыпаем нули, чтобы движок дочитал незавершённый чанк и lookahead.
+        # В pause-gating на SpeechEnd хвост уже досыпали; второй раз не нужно.
+        need_pad = not (self.cfg.pause_gating and not self.engine_active)
         pad_fn = getattr(self.engine, "pad_flush", None)
-        if callable(pad_fn):
-            pad = int(pad_fn() or 0)
-            self.pad_samples += pad
+        if need_pad and callable(pad_fn):
+            pad = max(0, int(pad_fn() or 0))
+            if self.cfg.pause_gating:
+                self.engine_fed_samples += pad
+            else:
+                self.pad_samples += pad
+                self.engine_fed_samples += pad
 
         health = getattr(self.engine, "ensure_healthy", None)
         if callable(health):
@@ -866,12 +1029,20 @@ class SessionStateMachine:
         reset_utterance = getattr(self.vad, "reset_utterance", None)
         if callable(reset_utterance):
             reset_utterance()
+        if self.cfg.pause_gating:
+            self.engine_active = False
+            self.segment_start_session = None
+            self.segment_start_engine = None
+            self.idle_samples = 0
+            if self.need_idle_reset:
+                self.idle_samples = 0
         return events
 
     def on_reset(self, gen: int, language: str) -> list[dict]:
         self.engine.reset(language)
         self.vad.reset()
         self.gen = gen
+        self.language = language
         self.in_speech = False
         self.current = None
         self.pending_final = None
@@ -881,7 +1052,16 @@ class SessionStateMachine:
         self.last_partial_at = 0
         self.stream_samples = 0
         self.pad_samples = 0
+        self.engine_fed_samples = 0
         self.finalized_id = 0
+        self.engine_active = False
+        self.segment_start_session = None
+        self.segment_start_engine = None
+        self.history = []
+        self.history_start = 0
+        self.idle_samples = 0
+        self.need_idle_reset = False
+        self.lifecycle = []
         return [{
             "type": "ready", "gen": gen, "engine": "transformers",
             "model": getattr(self.engine, "model_id", "unknown"),
