@@ -65,6 +65,7 @@ TARGET=kind` удаляет kind-кластер).
 | Streaming ASR | wss://asr-stream.llm.internal/v1/stream | — (port-forward) | Nemotron-3.5-ASR-Streaming-0.6B на CUDA (transformers fp16) + Silero VAD; 2 сессии / 1 на потребителя, токен в Secret `inference/platform-asr` |
 | ClickHouse | https://clickhouse.llm.internal/play, native clickhouse.llm.internal:9000 | — (port-forward) | clickhouse, `make clickhouse-password` |
 | Postgres   | postgres.llm.internal:5432 (LAN), postgres.platform:5432 (в кластере) | — (port-forward) | роль `<name>`, пароль в `platform-postgres`   |
+| Kafka      | https://kafka.llm.internal (UI), bootstrap kafka.llm.internal:9092,9093,9094 | — (port-forward) | 3 брокера KRaft, без auth (учебный); топик по умолчанию 5 партиций |
 
 В k3s HTTPS даёт `edge` (`deploy/edge`): Traefik на hostPort 80/443 терминирует TLS по wildcard
 `*.llm.internal`/`*.dify.llm.internal` и проксирует по Host-заголовку (роутинг — `IngressRoute`,
@@ -88,6 +89,18 @@ kind (`.localhost` резолвится в 127.0.0.1). Базовый домен
 (их подставляет `make root`), а секреты — `difySecretKey`/`difyInnerApiKey`/
 `difyPostgresPassword`/`difyRedisPassword`, которые `make root` берёт из Secret `dify/dify`
 (создаёт `make secret`).
+
+## Kafka (учебный)
+
+3 брокера KRaft в namespace `platform` (`deploy/kafka`), без auth/TLS — тренажёр для
+приложений, не прод. Приложению даётся bootstrap-список
+`kafka.llm.internal:9092,kafka.llm.internal:9093,kafka.llm.internal:9094` (с хоста/LAN имя
+резолвит локальный dnsmasq, на роутере DNS Server 1 = 192.168.50.195; из подов —
+`coredns-custom`). Авто-созданные топики — 5 партиций, `replication.factor` 3,
+`min.insync.replicas` 2; retention 72 ч / 256 МиБ на партицию. UI — https://kafka.llm.internal
+(топики, сообщения, группы). Брокеры слушают hostNetwork-порты 9092–9094 (клиенты) и
+19092–19094 (controller), тома по 5Gi на `storageClass: platform`. На брокер: JVM heap 512 МиБ,
+request 768Mi / limit 1.5Gi; kafka-ui — 256Mi / 512Mi.
 
 Плагин kubectl для выкаток тенантов (`kubectl argo rollouts get/promote/abort/retry`):
 

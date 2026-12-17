@@ -321,6 +321,25 @@ spec:
           port: 80
 
 ---
+# --- Kafka UI (учебный Kafka, deploy/kafka) ---
+# Через edge — только UI; брокеры слушают клиентов напрямую на портах 9092–9094
+# (kafka.llm.internal:9092,9093,9094) и Traefik в их трафике не участвует.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: kafka
+  namespace: edge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`kafka.llm.internal`)'
+      services:
+        - name: kafka-ui
+          namespace: platform
+          port: 8080
+
+---
 # --- Streaming ASR (Nemotron + Silero, deploy/inference) ---
 # WebSocket проксируется Traefik нативно; таймаутов на чтение нет.
 apiVersion: traefik.io/v1alpha1
