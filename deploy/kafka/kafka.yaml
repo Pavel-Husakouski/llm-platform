@@ -126,11 +126,9 @@ spec:
               value: "268435456"
             - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
               value: "0"
-          ports:
-            - name: client
-              containerPort: 9092
-            - name: controller
-              containerPort: 19092
+          # ports не объявляем: у hostNetwork-подов containerPort считается запрошенным портом
+          # узла, а у всех трёх брокеров в шаблоне он был бы одинаковым — планировщик не пустил
+          # бы kafka-1/2. Реальные порты (9092+n / 19092+n) вычисляет скрипт выше.
           # Порт брокера открывается только после регистрации в кворуме; ordinal — из POD_NAME.
           readinessProbe:
             exec:
