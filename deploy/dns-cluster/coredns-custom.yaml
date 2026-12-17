@@ -5,6 +5,11 @@
 # forward в dnsmasq: у подов в search-доменах есть llm.internal, и жадный wildcard dnsmasq
 # (*.llm.internal) отвечал бы на foo.svc.cluster.local.llm.internal хост-IP, ломая сервис-DNS.
 # Corefile k3s уже импортирует этот ConfigMap: import /etc/coredns/custom/*.server.
+#
+# Второе имя с суффиксом .llm.internal: search-домен подов заканчивается на llm.internal, и
+# glibc/Java для имени без точки сначала спрашивает <имя>.llm.internal (dnsmasq на хосте
+# отвечал на это wildcard'ом, а hosts-плагин — NXDOMAIN), до голого имени резолвер не доходит.
+# Без алиаса kafka.llm.internal из подов не резолвится (UnknownHostException у брокеров/UI).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,7 +20,7 @@ data:
     llm.internal:53 {
         errors
         hosts {
-            192.168.50.195 keycloak.llm.internal
-            192.168.50.195 kafka.llm.internal
+            192.168.50.195 keycloak.llm.internal keycloak.llm.internal.llm.internal
+            192.168.50.195 kafka.llm.internal kafka.llm.internal.llm.internal
         }
     }
