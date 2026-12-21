@@ -72,6 +72,13 @@ data:
         <merge_tree_clear_old_parts_interval_seconds>30</merge_tree_clear_old_parts_interval_seconds>
         <merge_tree_clear_old_temporary_directories_interval_seconds>600</merge_tree_clear_old_temporary_directories_interval_seconds>
         <merge_selecting_sleep_ms>30000</merge_selecting_sleep_ms>
+        <!-- events_full: строки по ~350 KB (полные промпты дублируются в input и
+             metadata_values); merge 14 частей с блоком 64Mi не влезал в лимит памяти
+             и перезапускался каждую секунду. Langfuse задаёт таблице
+             merge_max_block_size_bytes = 64Mi в DDL, поэтому Job clickhouse-databases
+             дополнительно ALTER-ит events_full к тем же 8Mi. -->
+        <merge_max_block_size>512</merge_max_block_size>
+        <merge_max_block_size_bytes>8388608</merge_max_block_size_bytes>
       </merge_tree>
     </clickhouse>
   users-low-cpu.xml: |
@@ -179,7 +186,7 @@ spec:
         app.kubernetes.io/name: clickhouse
       annotations:
         # subPath не обновляется на лету: после правки clickhouse-config поднять revision.
-        config/revision: "7"
+        config/revision: "8"
     spec:
       securityContext:
         fsGroup: 101
@@ -224,7 +231,9 @@ spec:
               cpu: 100m
               memory: 512Mi
             limits:
-              memory: 2Gi
+              # Запас под merge тяжёлых строк events_full (блоки уменьшены выше/в Job),
+              # иначе фоновая merge упирается в max_server_memory_usage и зацикливается.
+              memory: 4Gi
           volumeMounts:
             - name: data
               mountPath: /var/lib/clickhouse
@@ -254,8 +263,9 @@ spec:
           requests:
             storage: 5Gi
 ---
-# Базы тенантов: CREATE DATABASE из XML-конфига не задать, поэтому Job после каждого sync.
-# Идемпотентен, существующие базы не трогает.
+# Базы тенантов и настройки merge тяжёлой таблицы событий: CREATE DATABASE и per-table
+# ALTER из XML-конфига не задать, поэтому Job после каждого sync. Идемпотентен:
+# существующие базы не трогает, events_full только переустанавливает настройку блока.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -275,7 +285,11 @@ spec:
             - clickhouse-client
             - --host=clickhouse
             - --user=clickhouse
-            - --query=CREATE DATABASE IF NOT EXISTS layers
+            - --multiquery
+            - >-
+              --query=CREATE DATABASE IF NOT EXISTS layers;
+              ALTER TABLE IF EXISTS default.events_full
+              MODIFY SETTING merge_max_block_size_bytes = 8388608, merge_max_block_size = 512
           env:
             # clickhouse-client берёт пароль из CLICKHOUSE_PASSWORD
             - name: CLICKHOUSE_PASSWORD
