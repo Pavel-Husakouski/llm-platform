@@ -68,7 +68,10 @@ spec:
           args:
             - |
               set -eu
-              url=https://repo1.maven.org/maven2/io/prometheus/jmx/jmx_prometheus_javaagent/1.0.1/jmx_prometheus_javaagent-1.0.1.jar
+              # Точка в конце имени обязательна: в подах ndots:5 и search llm.internal, musl
+              # сначала спрашивает repo1.maven.org.llm.internal и на NXDOMAIN не пробует
+              # голое имя; абсолютное имя с точкой резолвится сразу.
+              url=https://repo1.maven.org./maven2/io/prometheus/jmx/jmx_prometheus_javaagent/1.0.1/jmx_prometheus_javaagent-1.0.1.jar
               curl -fsSL "$url" -o /opt/jmx-exporter/jmx_prometheus_javaagent.jar
               echo "f9c53eb0aa1828c3c9cd7647238563e43a4ed68c  /opt/jmx-exporter/jmx_prometheus_javaagent.jar" | sha1sum -c -
           volumeMounts:
