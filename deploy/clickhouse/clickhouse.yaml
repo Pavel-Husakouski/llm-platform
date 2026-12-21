@@ -282,14 +282,17 @@ spec:
         - name: create
           image: clickhouse/clickhouse-server:26.8.36.3
           command:
-            - clickhouse-client
-            - --host=clickhouse
-            - --user=clickhouse
-            - --multiquery
-            - >-
-              --query=CREATE DATABASE IF NOT EXISTS layers;
-              ALTER TABLE IF EXISTS default.events_full
-              MODIFY SETTING merge_max_block_size_bytes = 8388608, merge_max_block_size = 512
+            - sh
+            - -c
+            - |
+              set -e
+              clickhouse-client --host=clickhouse --user=clickhouse \
+                --query="CREATE DATABASE IF NOT EXISTS layers"
+              if [ "$(clickhouse-client --host=clickhouse --user=clickhouse \
+                --query='EXISTS TABLE default.events_full')" = "1" ]; then
+                clickhouse-client --host=clickhouse --user=clickhouse \
+                  --query="ALTER TABLE default.events_full MODIFY SETTING merge_max_block_size_bytes = 8388608, merge_max_block_size = 512"
+              fi
           env:
             # clickhouse-client берёт пароль из CLICKHOUSE_PASSWORD
             - name: CLICKHOUSE_PASSWORD
