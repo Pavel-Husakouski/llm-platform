@@ -866,7 +866,7 @@ spec:
                       },
                       "targets": [
                         {
-                          "expr": "avg by (request) (kafka_server_requestmetrics_totaltimems{service=~\"kafka-jmx-.*\", quantile=\"0.99\"})",
+                          "expr": "avg by (request) (kafka_network_requestmetrics_totaltimems{service=~\"kafka-jmx-.*\", quantile=\"0.99\"})",
                           "legendFormat": "{{request}}",
                           "refId": "A",
                           "datasource": {
@@ -1041,14 +1041,14 @@ spec:
                     {
                       "id": 13,
                       "type": "timeseries",
-                      "title": "Messages/s by topic",
+                      "title": "Log size by topic",
                       "datasource": {
                         "type": "prometheus",
                         "uid": "prometheus"
                       },
                       "fieldConfig": {
                         "defaults": {
-                          "unit": "reqps",
+                          "unit": "bytes",
                           "min": 0
                         },
                         "overrides": []
@@ -1065,7 +1065,7 @@ spec:
                       },
                       "targets": [
                         {
-                          "expr": "sum by (topic) (rate(kafka_server_brokertopicmetrics_messagesin_total{service=~\"kafka-jmx-.*\", topic!=\"\"}[$__rate_interval]))",
+                          "expr": "sum by (topic) (kafka_log_log_size{service=~\"kafka-jmx-.*\"})",
                           "legendFormat": "{{topic}}",
                           "refId": "A",
                           "datasource": {
