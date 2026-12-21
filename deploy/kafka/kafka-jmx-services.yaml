@@ -1,0 +1,58 @@
+# Сервисы для discovery JMX Exporter в Prometheus: job kubernetes-service-endpoints
+# (role: endpointslice) скрейпит сервисы с аннотациями prometheus.io/scrape=true и
+# prometheus.io/port. У брокеров hostNetwork, поэтому у всех один IP узла и порты
+# экспортера разные (7071+ordinal): по сервису на брокер через метку пода
+# statefulset.kubernetes.io/pod-name (её ставит StatefulSet controller).
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-jmx-0
+  labels:
+    app.kubernetes.io/name: kafka-jmx
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "7071"
+    prometheus.io/path: "/metrics"
+spec:
+  selector:
+    statefulset.kubernetes.io/pod-name: kafka-0
+  ports:
+    - name: jmx
+      port: 7071
+      targetPort: 7071
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-jmx-1
+  labels:
+    app.kubernetes.io/name: kafka-jmx
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "7072"
+    prometheus.io/path: "/metrics"
+spec:
+  selector:
+    statefulset.kubernetes.io/pod-name: kafka-1
+  ports:
+    - name: jmx
+      port: 7072
+      targetPort: 7072
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-jmx-2
+  labels:
+    app.kubernetes.io/name: kafka-jmx
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "7073"
+    prometheus.io/path: "/metrics"
+spec:
+  selector:
+    statefulset.kubernetes.io/pod-name: kafka-2
+  ports:
+    - name: jmx
+      port: 7073
+      targetPort: 7073

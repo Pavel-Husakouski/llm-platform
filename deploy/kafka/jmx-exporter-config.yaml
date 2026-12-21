@@ -1,0 +1,126 @@
+# Конфиг prometheus/jmx_exporter (javaagent внутри JVM брокеров Kafka). Отдаёт /metrics
+# на порту 7071+ordinal (см. deploy/kafka/kafka.yaml). Whitelist ограничен доменами Kafka
+# и JVM heap/threads — базовая платформа (java.nio, classloading и т.п.) не нужна.
+# Правила — из официального example_configs/kafka-2_0_0.yml, плюс JVM-метрики.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-jmx-exporter
+  labels:
+    app.kubernetes.io/name: kafka
+data:
+  config.yaml: |
+    lowercaseOutputName: true
+    whitelistObjectNames:
+      - "kafka.server:*"
+      - "kafka.controller:*"
+      - "kafka.network:*"
+      - "kafka.log:*"
+      - "kafka.coordinator.*:*"
+      - "java.lang:type=Memory"
+      - "java.lang:type=Threading"
+    rules:
+      # JVM
+      - pattern: 'java.lang<type=Memory><HeapMemoryUsage>(\w+)'
+        name: jvm_memory_heap_$1_bytes
+        type: GAUGE
+      - pattern: 'java.lang<type=Threading><>(\w+)'
+        name: jvm_threads_$1
+        type: GAUGE
+      # Kafka: per-topic and aggregate rate counters
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)PerSec\w*, (.+)=(.+), (.+)=(.+)><>Count
+        name: kafka_$1_$2_$3_total
+        type: COUNTER
+        labels:
+          "$4": "$5"
+          "$6": "$7"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)PerSec\w*, (.+)=(.+)><>Count
+        name: kafka_$1_$2_$3_total
+        type: COUNTER
+        labels:
+          "$4": "$5"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)PerSec\w*><>Count
+        name: kafka_$1_$2_$3_total
+        type: COUNTER
+      # Groups/transactions (domain kafka.coordinator.*)
+      - pattern: kafka\.coordinator\.(\w+)<type=(.+), name=(.+)><>Value
+        name: kafka_coordinator_$1_$2_$3
+        type: GAUGE
+      - pattern: kafka\.coordinator\.(\w+)<type=(.+), name=(.+), (.+)=(.+)><>Value
+        name: kafka_coordinator_$1_$2_$3
+        type: GAUGE
+        labels:
+          "$4": "$5"
+      # Gauges with 0-3 key/value pairs
+      - pattern: kafka.server<type=(.+), name=(.+), clientId=(.+), topic=(.+), partition=(.*)><>Value
+        name: kafka_server_$1_$2
+        type: GAUGE
+        labels:
+          clientId: "$3"
+          topic: "$4"
+          partition: "$5"
+      - pattern: kafka.server<type=(.+), name=(.+), clientId=(.+), brokerHost=(.+), brokerPort=(.+)><>Value
+        name: kafka_server_$1_$2
+        type: GAUGE
+        labels:
+          clientId: "$3"
+          broker: "$4:$5"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+), (.+)=(.+), (.+)=(.+)><>Value
+        name: kafka_$1_$2_$3
+        type: GAUGE
+        labels:
+          "$4": "$5"
+          "$6": "$7"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+), (.+)=(.+)><>Value
+        name: kafka_$1_$2_$3
+        type: GAUGE
+        labels:
+          "$4": "$5"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)><>Value
+        name: kafka_$1_$2_$3
+        type: GAUGE
+      # Histogram counts and percentiles
+      - pattern: kafka.(\w+)<type=(.+), name=(.+), (.+)=(.+), (.+)=(.+)><>Count
+        name: kafka_$1_$2_$3_count
+        type: COUNTER
+        labels:
+          "$4": "$5"
+          "$6": "$7"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+), (.+)=(.*), (.+)=(.+)><>(\d+)thPercentile
+        name: kafka_$1_$2_$3
+        type: GAUGE
+        labels:
+          "$4": "$5"
+          "$6": "$7"
+          quantile: "0.$8"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+), (.+)=(.+)><>Count
+        name: kafka_$1_$2_$3_count
+        type: COUNTER
+        labels:
+          "$4": "$5"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+), (.+)=(.*)><>(\d+)thPercentile
+        name: kafka_$1_$2_$3
+        type: GAUGE
+        labels:
+          "$4": "$5"
+          quantile: "0.$6"
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)><>Count
+        name: kafka_$1_$2_$3_count
+        type: COUNTER
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)><>(\d+)thPercentile
+        name: kafka_$1_$2_$3
+        type: GAUGE
+        labels:
+          quantile: "0.$4"
+      # Percent gauges (AvgIdlePercent и т.п.)
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)Percent\w*><>MeanRate
+        name: kafka_$1_$2_$3_percent
+        type: GAUGE
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)Percent\w*><>Value
+        name: kafka_$1_$2_$3_percent
+        type: GAUGE
+      - pattern: kafka.(\w+)<type=(.+), name=(.+)Percent\w*, (.+)=(.+)><>Value
+        name: kafka_$1_$2_$3_percent
+        type: GAUGE
+        labels:
+          "$4": "$5"

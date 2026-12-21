@@ -102,6 +102,12 @@ kind (`.localhost` резолвится в 127.0.0.1). Базовый домен
 19092–19094 (controller), тома по 5Gi на `storageClass: platform`. На брокер: JVM heap 512 МиБ,
 request 768Mi / limit 1.5Gi; kafka-ui — 256Mi / 512Mi.
 
+Метрики брокеров отдаёт JMX Exporter (`jmx_prometheus_javaagent`, javaagent внутри JVM) на
+HTTP-портах 7071–7073 (`7071+ordinal`, только внутри кластера/на узле, без auth); Prometheus
+job `kubernetes-service-endpoints` скрейпит их через сервисы `kafka-jmx-0..2` (аннотации
+`prometheus.io/*`). Графики — дашборд **Kafka** в Grafana (`https://grafana.llm.internal`,
+uid `kafka`); consumer lag в broker JMX не входит и смотрится в Kafka UI.
+
 Плагин kubectl для выкаток тенантов (`kubectl argo rollouts get/promote/abort/retry`):
 
 ```sh
