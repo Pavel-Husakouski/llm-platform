@@ -268,50 +268,6 @@ spec:
                       }
                     },
                     {
-                      "id": 5,
-                      "type": "timeseries",
-                      "title": "Requests/s by entrypoint",
-                      "datasource": {
-                        "type": "prometheus",
-                        "uid": "prometheus"
-                      },
-                      "fieldConfig": {
-                        "defaults": {
-                          "unit": "reqps",
-                          "custom": {
-                            "drawStyle": "line",
-                            "lineWidth": 1,
-                            "fillOpacity": 10,
-                            "showPoints": "never"
-                          }
-                        },
-                        "overrides": []
-                      },
-                      "options": {
-                        "legend": {
-                          "displayMode": "table",
-                          "placement": "bottom",
-                          "calcs": [
-                            "mean",
-                            "max"
-                          ]
-                        }
-                      },
-                      "targets": [
-                        {
-                          "expr": "sum(rate(traefik_entrypoint_requests_total[$__rate_interval])) by (entrypoint)",
-                          "refId": "A",
-                          "legendFormat": "__auto"
-                        }
-                      ],
-                      "gridPos": {
-                        "h": 8,
-                        "w": 12,
-                        "x": 0,
-                        "y": 4
-                      }
-                    },
-                    {
                       "id": 6,
                       "type": "timeseries",
                       "title": "Latency (p99 + avg)",
@@ -356,7 +312,7 @@ spec:
                       "gridPos": {
                         "h": 8,
                         "w": 12,
-                        "x": 12,
+                        "x": 0,
                         "y": 4
                       }
                     },
@@ -400,8 +356,8 @@ spec:
                       "gridPos": {
                         "h": 8,
                         "w": 12,
-                        "x": 0,
-                        "y": 12
+                        "x": 12,
+                        "y": 4
                       }
                     },
                     {
@@ -443,8 +399,8 @@ spec:
                       ],
                       "gridPos": {
                         "h": 8,
-                        "w": 12,
-                        "x": 12,
+                        "w": 24,
+                        "x": 0,
                         "y": 12
                       }
                     }
