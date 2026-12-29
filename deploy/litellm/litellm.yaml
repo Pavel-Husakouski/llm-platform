@@ -64,6 +64,18 @@ data:
         model_info:
           input_cost_per_token: 0.00000174
           output_cost_per_token: 0.00000348
+      # Классификатор server-side safeguards для auto mode Claude Code (safeguards_classifier_model).
+      # Pro без thinking: LiteLLM ждёт ответ классификатора до 30 с и режет его max_tokens=4096,
+      # с enabled/high thinking pro не успевает/не парсится. В allowlist ключа claude-code.
+      - model_name: cl-safeguards
+        litellm_params:
+          model: deepseek/deepseek-v4-pro
+          api_key: os.environ/DEEPSEEK_API_KEY
+          thinking:
+            type: disabled
+        model_info:
+          input_cost_per_token: 0.00000174
+          output_cost_per_token: 0.00000348
       # Локальные эмбеддинги под два alias (обе OpenAI-совместимый /v1/embeddings, цены 0):
       #   embed-e5-base — e5-base на CUDA (deploy/inference), 512 токенов, 768 dim
       #   embed-qwen3   — Qwen3-Embedding-0.6B fp16 на CUDA, 8192 токенов, 1024 dim
@@ -130,6 +142,10 @@ data:
     general_settings:
       master_key: os.environ/LITELLM_MASTER_KEY
       database_url: os.environ/DATABASE_URL
+      # Server-side safeguards (auto mode Claude Code): для не-Claude моделей LiteLLM сам
+      # классифицирует tool_use и возвращает safeguard_results. Классификатор должен быть в
+      # models ключа вызывающего тенанта (см. allowlist ключа claude-code).
+      safeguards_classifier_model: cl-safeguards
 ---
 apiVersion: v1
 kind: Service
@@ -167,7 +183,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "14"
+        config/revision: "15"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:
