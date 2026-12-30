@@ -67,6 +67,10 @@ TARGET=kind` удаляет kind-кластер).
 | Postgres   | postgres.llm.internal:5432 (LAN), postgres.platform:5432 (в кластере) | — (port-forward) | роль `<name>`, пароль в `platform-postgres`   |
 | Kafka      | https://kafka.llm.internal (UI), bootstrap kafka.llm.internal:9092,9093,9094 | — (port-forward) | 3 брокера KRaft, без auth (учебный); топик по умолчанию 5 партиций |
 
+DNS для LAN — dnsmasq (`deploy/dns`, hostPort 53 на `192.168.50.195`): в нём явный список
+`address=/<name>.llm.internal/192.168.50.195` (не wildcard — прочие `*.llm.internal` получают
+NXDOMAIN). Новое DNS-имя = строка в `deploy/dns/dnsmasq.yaml` + рестарт пода dnsmasq.
+
 В k3s HTTPS даёт `edge` (`deploy/edge`): Traefik на hostPort 80/443 терминирует TLS по wildcard
 `*.llm.internal`/`*.dify.llm.internal` и проксирует по Host-заголовку (роутинг — `IngressRoute`,
 новый сервис добавляется без рестарта Traefik). Сертификат выпускает

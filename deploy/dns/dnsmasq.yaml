@@ -1,5 +1,6 @@
 # Локальный DNS для LAN-клиентов: dnsmasq на hostPort 53 узла k3s (192.168.50.195).
-# Резолвит *.llm.internal -> хост, остальное форвардит в публичные резолверы. Стоковая прошивка
+# Резолвит только явно перечисленные <name>.llm.internal -> хост (неизвестные имена получают
+# NXDOMAIN), остальное форвардит в публичные резолверы. Стоковая прошивка
 # AsusWRT 5.0 не умеет wildcard-записи (JFFS custom scripts убрали), поэтому отдельный
 # сервер. Роутер должен отдавать его как DNS: LAN -> DHCP Server -> DNS Server 1 = 192.168.50.195.
 apiVersion: v1
@@ -13,8 +14,29 @@ data:
     # Публичные резолверы напрямую: не зависим от DNS роутера (его VPN глушил google.com -> 192.0.0.88).
     server=1.1.1.1
     server=8.8.8.8
-    # Локальный wildcard платформы: сам домен и все поддомены -> хост k3s.
-    address=/llm.internal/192.168.50.195
+    # Имена платформы -> хост k3s. Явный список, а не wildcard: иначе резолвится любой
+    # выдуманный *.llm.internal. Новый сервис = новая строка address=/<name>.llm.internal/...
+    # dnsmasq матчит и поддомены, поэтому dify.llm.internal покрывает console.dify и *.dify.
+    local=/llm.internal/
+    address=/argocd.llm.internal/192.168.50.195
+    address=/asr-stream.llm.internal/192.168.50.195
+    address=/clickhouse.llm.internal/192.168.50.195
+    address=/dify.llm.internal/192.168.50.195
+    address=/embeddings.llm.internal/192.168.50.195
+    address=/grafana.llm.internal/192.168.50.195
+    address=/kafka.llm.internal/192.168.50.195
+    address=/keycloak.llm.internal/192.168.50.195
+    address=/langfuse.llm.internal/192.168.50.195
+    address=/lid-voxlingua107.llm.internal/192.168.50.195
+    address=/litellm.llm.internal/192.168.50.195
+    address=/n8n.llm.internal/192.168.50.195
+    address=/postgres.llm.internal/192.168.50.195
+    address=/prometheus.llm.internal/192.168.50.195
+    address=/qwen3.llm.internal/192.168.50.195
+    address=/s3.llm.internal/192.168.50.195
+    address=/trainer.llm.internal/192.168.50.195
+    address=/transcription.llm.internal/192.168.50.195
+    address=/transcription-parakeet.llm.internal/192.168.50.195
 ---
 apiVersion: apps/v1
 kind: Deployment
