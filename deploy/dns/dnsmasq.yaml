@@ -46,6 +46,9 @@ metadata:
     app.kubernetes.io/name: dnsmasq
 spec:
   replicas: 1
+  # hostPort 53 на одном узле: RollingUpdate с maxSurge>0 оставляет новый под в Pending.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: dnsmasq
