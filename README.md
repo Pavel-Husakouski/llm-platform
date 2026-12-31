@@ -206,9 +206,10 @@ pgvector есть в каждой базе без `CREATE EXTENSION` (PostSync J
 `deploy/inference`), `embed-qwen3` — второй эмбеддинг (`Qwen3-Embedding-0.6B` на CUDA,
 `deploy/inference`), `transcribe` — локальная транскрибация (faster-whisper-large-v3 CT2
 на CUDA, `deploy/inference`), `transcribe-parakeet` — Parakeet-TDT-0.6B-v3 на CUDA (bf16).
-Клиентские алиасы через edge: `cl-deepseek-flash` и `cl-deepseek-v4-pro` для Claude Code,
-`pi-deepseek-flash` (deepseek-v4-flash, thinking выключен) и `pi-deepseek-pro` (deepseek-v4-pro,
-thinking on, effort high) для Pi Harness.
+Клиентские алиасы через edge: `cl-deepseek-flash` (deepseek-v4-flash, thinking on, effort high)
+и `cl-deepseek-v4-pro` (thinking on, effort high) для Claude Code, `pi-deepseek-flash`
+(deepseek-v4-flash, thinking on, effort high) и `pi-deepseek-pro` (deepseek-v4-pro, thinking on,
+effort high) для Pi Harness.
 Отдельный сервис LID (определение языка, VoxLingua107 ECAPA-TDNN на CPU, `deploy/inference`)
 в LiteLLM не подключён — доступ напрямую по `lid-voxlingua107.llm.internal` (`POST /v1/audio/language`).
 Streaming ASR (Nemotron-3.5-ASR-Streaming-0.6B на CUDA через transformers fp16 + Silero VAD,
