@@ -64,6 +64,17 @@ data:
         model_info:
           input_cost_per_token: 0.00000174
           output_cost_per_token: 0.00000348
+      # Pi Harness через edge: отдельный алиас с префиксом pi-, чтобы не пересекаться с
+      # алиасами тенантов и Claude Code. pi-deepseek-flash — быстрая (thinking off).
+      - model_name: pi-deepseek-flash
+        litellm_params:
+          model: deepseek/deepseek-v4-flash
+          api_key: os.environ/DEEPSEEK_API_KEY
+          thinking:
+            type: disabled
+        model_info:
+          input_cost_per_token: 0.00000014
+          output_cost_per_token: 0.00000028
       # Классификатор server-side safeguards для auto mode Claude Code (safeguards_classifier_model).
       # Pro без thinking: LiteLLM ждёт ответ классификатора до 30 с и режет его max_tokens=4096,
       # с enabled/high thinking pro не успевает/не парсится. В allowlist ключа claude-code.
@@ -183,7 +194,7 @@ spec:
       annotations:
         # subPath не обновляется на лету: после правки config.yaml поднять revision, чтобы
         # StatefulSet перезапустил под.
-        config/revision: "15"
+        config/revision: "16"
     spec:
       # Без БД LiteLLM падает на миграциях и уходит в CrashLoopBackOff: ждём Postgres заранее.
       initContainers:
