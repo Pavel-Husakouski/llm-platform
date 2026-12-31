@@ -21,6 +21,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ssh "$SSH" 'docker tag llm-inference:latest llm-inference:prev 2>/dev/null || true'
 
 # Собрать из deploy/inference/server; теги: <TAG> и latest.
+# shellcheck disable=SC2029 # TAG раскрывается локально намеренно (провалидирован выше)
 tar -C "$ROOT/deploy/inference/server" -czf - . | ssh "$SSH" "
   set -e
   d=\$(mktemp -d)
